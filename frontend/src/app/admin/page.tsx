@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   Activity,
   Banknote,
+  FlaskConical,
   Layers,
   LogOut,
   Radar,
@@ -39,11 +40,12 @@ import type {
 } from "@/lib/types";
 import { ApprovalsQueueTab } from "@/components/admin/ApprovalsQueueTab";
 import { ClustersTab } from "@/components/admin/ClustersTab";
+import { EvalLabTab } from "@/components/admin/EvalLabTab";
 import { IncidentsTab } from "@/components/admin/IncidentsTab";
 import { RefundsTab } from "@/components/admin/RefundsTab";
 import { TicketsMonitorTab } from "@/components/admin/TicketsMonitorTab";
 
-type AdminTab = "tickets" | "approvals" | "clusters" | "incidents" | "refunds";
+type AdminTab = "tickets" | "approvals" | "clusters" | "incidents" | "refunds" | "eval_lab";
 
 export default function AdminDashboardPage() {
   const router = useRouter();
@@ -217,6 +219,11 @@ export default function AdminDashboardPage() {
       label: "Refund Monitor",
       icon: <Banknote className="h-4 w-4" />,
       badge: refunds.length,
+    },
+    {
+      id: "eval_lab",
+      label: "AI Eval Lab",
+      icon: <FlaskConical className="h-4 w-4" />,
     },
   ];
 
@@ -605,6 +612,13 @@ export default function AdminDashboardPage() {
         />
       )}
       {activeTab === "refunds" && <RefundsTab refunds={refunds} />}
+      {activeTab === "eval_lab" && (
+        <EvalLabTab
+          token={token}
+          onNotify={notify}
+          onAuthError={handleAuthError}
+        />
+      )}
     </div>
   );
 }

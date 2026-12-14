@@ -10,16 +10,21 @@ import type {
   ClusterDetailResponse,
   ClusterGroupResolveResponse,
   ClusterRunResponse,
+  CrossSignalResponse,
+  EvalLabRunResponse,
   HumanApprovalRequest,
   Incident,
   IncidentDetailResponse,
   OrderRecoveryResponse,
   PolicySimulationResponse,
   Refund,
+  RiskSignalTicket,
   SemanticCluster,
   SilentRemediateResponse,
   SilentScanResponse,
+  SlaSummaryResponse,
   TicketAttachment,
+  TicketCopilotBrief,
 } from "./types";
 
 const API_BASE_URL = (
@@ -304,4 +309,111 @@ export async function fetchPolicySimulation(
     `/api/admin/policy-simulation?threshold=${encodeURIComponent(threshold)}`,
     { token }
   );
+}
+
+export async function fetchTicketCopilot(
+  token: string,
+  ticketId: string
+): Promise<TicketCopilotBrief> {
+  return adminRequest<TicketCopilotBrief>(`/api/admin/tickets/${ticketId}/copilot`, {
+    token,
+  });
+}
+
+export async function sendCopilotReply(
+  token: string,
+  ticketId: string,
+  replyText: string,
+  nextStatus?: string | null
+): Promise<{ ticket: AdminTicket; sent_reply: string; sent_by: string }> {
+  return adminRequest(`/api/admin/tickets/${ticketId}/copilot/send-reply`, {
+    method: "POST",
+    token,
+    body: {
+      reply_text: replyText,
+      next_status: nextStatus || null,
+    },
+  });
+}
+
+export async function updateCustomerMemory(
+  token: string,
+  customerId: string,
+  payload: {
+    communication_preference?: string;
+    corrected_notes?: string;
+    retention_opt_out?: boolean;
+  }
+): Promise<{ customer_id: string; communication_preference: string; corrected_notes: string }> {
+  return adminRequest(`/api/admin/customers/${customerId}/memory`, {
+    method: "PATCH",
+    token,
+    body: payload,
+  });
+}
+
+export async function fetchCrossSignalIncidents(
+  token: string
+): Promise<CrossSignalResponse> {
+  return adminRequest<CrossSignalResponse>("/api/admin/cross-signal-incidents", {
+    token,
+  });
+}
+
+export async function promoteCrossSignalIncident(
+  token: string,
+  signature: string
+): Promise<{ created_new: boolean; incident: Incident }> {
+  return adminRequest("/api/admin/cross-signal-incidents/promote", {
+    method: "POST",
+    token,
+    body: { signature },
+  });
+}
+
+export async function fetchSlaSummary(token: string): Promise<SlaSummaryResponse> {
+  return adminRequest<SlaSummaryResponse>("/api/admin/sla/summary", { token });
+}
+
+export async function updateSlaConfig(
+  token: string,
+  targets: { critical: number; high: number; medium: number; low: number }
+): Promise<{ sla_targets_minutes: SlaSummaryResponse["sla_targets_minutes"] }> {
+  return adminRequest("/api/admin/sla/config", {
+    method: "PATCH",
+    token,
+    body: targets,
+  });
+}
+
+export async function runSlaEscalationSweep(
+  token: string
+): Promise<{ escalated_count: number; escalated_tickets: { ticket_number: string; reason: string }[] }> {
+  return adminRequest("/api/admin/sla/check-escalations", {
+    method: "POST",
+    token,
+  });
+}
+
+export async function fetchRiskSignals(
+  token: string
+): Promise<{ risk_signals: RiskSignalTicket[]; count: number }> {
+  return adminRequest("/api/admin/risk-signals", { token });
+}
+
+export async function runAdminEvalLab(
+  token: string,
+  customCase?: {
+    subject?: string;
+    description: string;
+    scenario?: string;
+    expected_category?: string | null;
+    expected_priority?: string | null;
+  }
+): Promise<EvalLabRunResponse> {
+  return adminRequest<EvalLabRunResponse>("/api/admin/eval-lab/run", {
+    method: "POST",
+    token,
+    body: customCase || {},
+  });
 }

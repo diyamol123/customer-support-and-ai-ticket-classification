@@ -321,22 +321,24 @@ class ResolutionAgent:
             resolution["plan"] = "answer_knowledge_inquiry"
             resolution["assistant_reply"] = kb_res["reply"]
             resolution["llm_used"] = kb_res["llm_used"]
+            resolution["rag_trace"] = kb_res.get("rag")
             return AgentStepResult(
                 agent_name=self.agent_name,
                 operation="answer_knowledge_inquiry",
                 input_summary=ctx.ticket.get("subject", ""),
                 tool_invoked=(
-                    "knowledge_assistant + gemini.generate_text"
+                    "rag_knowledge + gemini.generate_text"
                     if kb_res["llm_used"]
-                    else "knowledge_assistant_catalog_env"
+                    else "rag_knowledge_assistant"
                 ),
                 retrieved_record_refs=kb_res["refs"],
                 evidence={
                     "plan": "answer_knowledge_inquiry",
                     "llm_used": kb_res["llm_used"],
                     "refs": kb_res["refs"],
+                    "rag": kb_res.get("rag"),
                 },
-                findings="Generated customer-safe conversational reply grounded in live catalog, policies, and environment context.",
+                findings="Generated customer-safe conversational reply grounded in verified RAG knowledge, catalog, and policies.",
                 decision="answer_knowledge_inquiry",
                 context_updates={"resolution_result": resolution},
             )

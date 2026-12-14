@@ -11,6 +11,7 @@ import {
 import { formatDate, formatINR } from "@/lib/api";
 import type { Incident, IncidentDetailResponse } from "@/lib/types";
 import { AdminBadge, AgentNameBadge } from "./AdminBadges";
+import { CrossSignalPanel, SlaAndRiskPanel } from "./CrossSignalAndSlaPanels";
 
 interface Props {
   token: string;
@@ -40,6 +41,7 @@ export function IncidentsTab({
   const [selectedId, setSelectedId] = useState<string | null>(
     initialSelectedIncidentId
   );
+  const [subView, setSubView] = useState<"silent" | "cross_signal" | "sla_risk">("silent");
   const [detail, setDetail] = useState<IncidentDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -156,6 +158,62 @@ export function IncidentsTab({
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap gap-2 rounded-xl border border-[#D8DEE8] bg-[#F3F6FA] p-1.5">
+        <button
+          type="button"
+          onClick={() => setSubView("silent")}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+            subView === "silent"
+              ? "bg-[#0B1733] text-white"
+              : "text-[#0B1733] hover:bg-white"
+          }`}
+        >
+          Silent &amp; Cluster Incidents ({incidents.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubView("cross_signal")}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+            subView === "cross_signal"
+              ? "bg-[#0B1733] text-white"
+              : "text-[#0B1733] hover:bg-white"
+          }`}
+        >
+          Cross-Signal Intelligence 2.0
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubView("sla_risk")}
+          className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+            subView === "sla_risk"
+              ? "bg-[#0B1733] text-white"
+              : "text-[#0B1733] hover:bg-white"
+          }`}
+        >
+          SLA, Workload &amp; Risk Signals
+        </button>
+      </div>
+
+      {subView === "cross_signal" && (
+        <CrossSignalPanel
+          token={token}
+          onRefreshAll={onRefreshAll}
+          onNotify={onNotify}
+          onAuthError={onAuthError}
+        />
+      )}
+
+      {subView === "sla_risk" && (
+        <SlaAndRiskPanel
+          token={token}
+          onRefreshAll={onRefreshAll}
+          onNotify={onNotify}
+          onAuthError={onAuthError}
+        />
+      )}
+
+      {subView === "silent" && (
+      <>
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#D8DEE8] bg-white p-4 shadow-sm">
         <div>
           <h2 className="flex items-center gap-2 text-sm font-bold text-[#0B1733]">
@@ -438,6 +496,8 @@ export function IncidentsTab({
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

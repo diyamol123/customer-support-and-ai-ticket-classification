@@ -13,8 +13,13 @@ from app.services.ticket_evidence import decode_message_evidence
 from app.schemas.admin import (
     ApprovalDecisionRequest,
     ClusterGroupResolveRequest,
+    CopilotReplyRequest,
+    CrossSignalPromoteRequest,
+    CustomerMemoryUpdateRequest,
+    EvalLabRunRequest,
     IncidentRemediateRequest,
     IncidentStatusUpdateRequest,
+    SlaPolicyUpdateRequest,
 )
 from app.services.overview_service import get_admin_overview
 from app.services.resolution_service import process_admin_approval_decision
@@ -434,3 +439,206 @@ def admin_policy_simulation(
         **simulate_policy_threshold(db, threshold=threshold),
         "requested_by": admin.email,
     }
+
+
+@router.get("/tickets/{ticket_id}/copilot")
+def admin_get_ticket_copilot(
+    ticket_id: str,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Generate evidence-grounded AI Support Copilot brief (advisory draft requiring human review)."""
+    from app.services.copilot_service import build_ticket_copilot_brief
+
+    _validate_uuid(ticket_id, "ticket_id")
+    brief = build_ticket_copilot_brief(db, ticket_id)
+    if not brief:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Ticket not found.",
+        )
+    return {**brief, "requested_by": admin.email}
+
+
+@router.post("/tickets/{ticket_id}/copilot/send-reply")
+def admin_send_copilot_reply(
+    ticket_id: str,
+    payload: CopilotReplyRequest,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Send a human-reviewed Copilot reply directly to the customer thread."""
+    from app.services.copilot_service import send_copilot_reviewed_reply
+
+    _validate_uuid(ticket_id, "ticket_id")
+    try:
+        res = send_copilot_reviewed_reply(
+            db,
+            ticket_id=ticket_id,
+            admin=admin,
+            reply_text=payload.reply_text,
+            next_status=payload.next_status,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    return {**res, "requested_by": admin.email}
+
+
+@router.patch("/customers/{customer_id}/memory")
+def admin_update_customer_memory(
+    customer_id: str,
+    payload: CustomerMemoryUpdateRequest,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Update or correct authorized customer memory preferences and notes."""
+    from app.services.intelligence_service import update_customer_memory_prefs
+
+    _validate_uuid(customer_id, "customer_id")
+    customer = db.select_one("customers", columns="id", filters={"id": f"eq.{customer_id}"})
+    if not customer:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Customer not found.",
+        )
+    updated = update_customer_memory_prefs(
+        db,
+        customer_id,
+        communication_preference=payload.communication_preference,
+        corrected_notes=payload.corrected_notes,
+        retention_opt_out=payload.retention_opt_out,
+        updated_by=admin.email,
+    )
+    return {"customer_id": customer_id, **updated, "updated_by": admin.email}
+
+
+@router.get("/cross-signal-incidents")
+def admin_get_cross_signal_incidents(
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Cross-Signal Incident Intelligence 2.0 connecting operational tables."""
+    from app.services.cross_signal_service import analyze_cross_signal_incidents
+
+    return {**analyze_cross_signal_incidents(db), "requested_by": admin.email}
+
+
+@router.post("/cross-signal-incidents/promote")
+def admin_promote_cross_signal(
+    payload: CrossSignalPromoteRequest,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Promote a correlated Cross-Signal 2.0 finding into the persistent incidents table."""
+    from app.services.cross_signal_service import promote_cross_signal_to_incident
+
+    try:
+        res = promote_cross_signal_to_incident(
+            db, signature=payload.signature, admin_email=admin.email
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    return {**res, "requested_by": admin.email}
+
+
+@router.get("/sla/summary")
+def admin_get_sla_summary(
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Live SLA countdown watch, breach warnings, and department workload distribution."""
+    from app.services.intelligence_service import get_sla_and_workload_summary
+
+    return {**get_sla_and_workload_summary(db), "requested_by": admin.email}
+
+
+@router.patch("/sla/config")
+def admin_update_sla_config(
+    payload: SlaPolicyUpdateRequest,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Update configurable SLA targets (in minutes) per ticket priority."""
+    from app.services.intelligence_service import update_sla_policy_config
+
+    updated = update_sla_policy_config(
+        db,
+        {
+            "critical": payload.critical,
+            "high": payload.high,
+            "medium": payload.medium,
+            "low": payload.low,
+        },
+        updated_by=admin.email,
+    )
+    return {"sla_targets_minutes": updated, "updated_by": admin.email}
+
+
+@router.post("/sla/check-escalations")
+def admin_run_sla_check(
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Enforce deterministic SLA breach escalations on active overdue tickets."""
+    from app.services.intelligence_service import run_deterministic_sla_escalation_sweep
+
+    return {
+        **run_deterministic_sla_escalation_sweep(db, triggered_by=admin.email),
+        "requested_by": admin.email,
+    }
+
+
+@router.get("/risk-signals")
+def admin_list_risk_signals(
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Neutral fraud/abuse risk indicator queue requiring human specialist review."""
+    from app.services.intelligence_service import list_risk_signals_for_admin
+
+    signals = list_risk_signals_for_admin(db)
+    return {
+        "risk_signals": signals,
+        "count": len(signals),
+        "requested_by": admin.email,
+    }
+
+
+@router.get("/eval-lab/dataset")
+def admin_get_eval_dataset(
+    admin: AuthenticatedActor = Depends(get_current_admin),
+) -> dict[str, object]:
+    """Return built-in versioned evaluation dataset for Automated Regression Lab."""
+    from app.services.eval_lab_service import get_eval_dataset
+
+    return {**get_eval_dataset(), "requested_by": admin.email}
+
+
+@router.post("/eval-lab/run")
+def admin_run_eval_lab(
+    payload: EvalLabRunRequest | None = None,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Execute regression suite or ad-hoc complaint through 6-agent dry-run without DB writes."""
+    from app.services.eval_lab_service import run_eval_lab
+
+    custom_case = None
+    if payload and payload.description:
+        custom_case = {
+            "case_id": "CUSTOM-SANDBOX",
+            "suite_tag": "custom",
+            "title": payload.subject or "Custom Admin Eval Case",
+            "subject": payload.subject or payload.description[:80],
+            "description": payload.description,
+            "scenario": payload.scenario,
+            "expected_category": payload.expected_category,
+            "expected_priority": payload.expected_priority,
+        }
+    return {**run_eval_lab(db, custom_case=custom_case), "requested_by": admin.email}

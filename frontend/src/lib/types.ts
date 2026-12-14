@@ -550,3 +550,255 @@ export interface PolicySimulationResponse {
   superseded_recovered_orders_count: number;
   read_only_simulation: boolean;
 }
+
+export interface PredictiveIntelligence {
+  escalation_risk: "low" | "elevated" | "high" | "critical";
+  escalation_score: number;
+  sla_breach_risk: "low" | "elevated" | "high";
+  reopen_risk: "low" | "elevated" | "high";
+  repeat_complaint: boolean;
+  recommended_action: string;
+  risk_drivers: string[];
+  historical_outcome_sample_size: number;
+  historical_escalation_rate_observed: number | null;
+  probability_calibrated: boolean;
+  model_type: string;
+  calibration_note: string;
+}
+
+export interface TicketSlaState {
+  priority: string;
+  target_minutes: number;
+  elapsed_minutes: number;
+  remaining_minutes: number;
+  deadline_at: string;
+  sla_state: "on_track" | "at_risk" | "breached" | "met" | "breached_resolved";
+  breach_warning: boolean;
+  deterministic_escalation_triggered: boolean;
+  ai_escalation_recommended: boolean;
+  escalation_history: {
+    timestamp: string;
+    trigger: string;
+    reason: string;
+  }[];
+}
+
+export interface CustomerMemoryContext {
+  retention_opt_out: boolean;
+  prior_ticket_count: number;
+  matching_prior_count?: number;
+  recent_tickets: {
+    ticket_number: string;
+    category: string | null;
+    status: string;
+    subject: string;
+    customer_safe_status: string;
+    created_at: string;
+  }[];
+  repeat_issue_detected: boolean;
+  reopened_complaint_detected: boolean;
+  previous_resolutions: {
+    refund_ref: string;
+    amount: number;
+    status: string;
+    refund_type: string;
+    created_at: string;
+  }[];
+  communication_preference: string;
+  corrected_notes: string;
+}
+
+export interface FraudIndicator {
+  code: string;
+  severity: "low" | "medium" | "high";
+  detail: string;
+}
+
+export interface FraudSignalsSummary {
+  risk_level: "none" | "low" | "medium" | "high";
+  risk_score: number;
+  indicators: FraudIndicator[];
+  requires_human_review: boolean;
+  auto_labeled_fraud: boolean;
+  review_notice: string;
+}
+
+export interface RagCitation {
+  doc_id: string;
+  source_title: string;
+  section: string;
+  last_updated: string;
+  relevance_score: number;
+  source_type: string;
+  snippet: string;
+}
+
+export interface RagResult {
+  citations: RagCitation[];
+  evidence_sufficiency: "sufficient" | "partial" | "insufficient";
+  confidence: number;
+  needs_escalation: boolean;
+}
+
+export interface TicketCopilotBrief {
+  ticket_id: string;
+  ticket_number: string;
+  case_summary: string;
+  verified_evidence: {
+    confirmed_issue: string;
+    payment_ref: string | null;
+    payment_status: string;
+    payment_amount: number | null;
+    order_number: string | null;
+    order_status: string;
+    delivery_tracking: string | null;
+    delivery_status: string | null;
+    refund_ref: string | null;
+    refund_status: string;
+    conflicts_detected: boolean;
+    policy_codes: string[];
+  };
+  suggested_next_steps: string[];
+  suggested_customer_reply: string;
+  requires_agent_review: boolean;
+  execution_status: string;
+  llm_used: boolean;
+  predictive_intelligence: PredictiveIntelligence;
+  sla: TicketSlaState;
+  customer_memory: CustomerMemoryContext;
+  fraud_signals: FraudSignalsSummary;
+  rag: RagResult;
+}
+
+export interface CrossSignalCorrelation {
+  correlation_id: string;
+  signature: string;
+  title: string;
+  certainty_type: "confirmed_technical_cause" | "suspected_correlation";
+  certainty_label: string;
+  severity: string;
+  signal_sources: string[];
+  affected_customer_count: number;
+  affected_customers: { id: string; full_name: string; email: string }[];
+  related_transactions: {
+    payment_refs: string[];
+    order_numbers: string[];
+    refund_refs: string[];
+    ticket_numbers: string[];
+  };
+  common_system_events: { event_type: string; severity: string; count: number }[];
+  connecting_evidence: string[];
+  first_observed_at: string | null;
+  latest_observed_at: string | null;
+  possible_root_cause: string;
+  recommended_investigation: string;
+  linked_incident_id: string | null;
+  linked_incident_code: string | null;
+}
+
+export interface CrossSignalResponse {
+  correlations: CrossSignalCorrelation[];
+  summary: {
+    total_correlations: number;
+    confirmed_technical_causes: number;
+    suspected_correlations: number;
+    signals_evaluated: Record<string, number>;
+  };
+}
+
+export interface SlaSummaryResponse {
+  sla_targets_minutes: {
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+  };
+  summary: {
+    total_tickets: number;
+    active_tickets: number;
+    breached_active: number;
+    at_risk_active: number;
+  };
+  department_workloads: {
+    department: string;
+    active_tickets: number;
+    resolved_tickets: number;
+    escalated_tickets: number;
+    breached_count: number;
+    at_risk_count: number;
+  }[];
+  sla_watch_tickets: (TicketSlaState & {
+    ticket_id: string;
+    ticket_number: string;
+    subject: string;
+    department: string;
+    status: string;
+  })[];
+}
+
+export interface RiskSignalTicket {
+  ticket_id: string;
+  ticket_number: string;
+  customer_id: string;
+  subject: string;
+  status: string;
+  risk_level: string;
+  risk_score: number;
+  requires_human_review: boolean;
+  indicators: FraudIndicator[];
+  created_at: string;
+}
+
+export interface EvalCaseResult {
+  case_id: string;
+  suite_tag: string;
+  title: string;
+  subject: string;
+  description: string;
+  scenario: string;
+  expected_category: string | null;
+  predicted_category: string;
+  initial_category: string;
+  predicted_secondary_issues: string[];
+  expected_priority: string | null;
+  predicted_priority: string;
+  confidence: number | null;
+  needs_low_confidence_review: boolean;
+  corrected_by_evidence: boolean;
+  evidence_used: {
+    confirmed_issue: string | null;
+    refs: string[];
+    policy_codes: string[];
+    conflicts_detected: boolean;
+  };
+  agent_decisions: {
+    agent_name: string;
+    operation: string;
+    decision: string | null;
+    findings: string | null;
+    validation_outcome: string | null;
+    retrieved_record_refs: string[];
+  }[];
+  final_result: {
+    plan: string;
+    escalated: boolean;
+    validation_outcome: string | null;
+  };
+  checks: {
+    metric: string;
+    expected: unknown;
+    actual: unknown;
+    ok: boolean;
+  }[];
+  passed: boolean;
+}
+
+export interface EvalLabRunResponse {
+  dataset_version: string;
+  read_only_dry_run: boolean;
+  total_cases: number;
+  passed_count: number;
+  failed_count: number;
+  pass_rate_pct: number;
+  results: EvalCaseResult[];
+}

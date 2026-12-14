@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import {
   fetchAdminTicketEvents,
+  fetchTicketCopilot,
   rerunTicketOrchestrator,
 } from "@/lib/adminApi";
 import { formatDate, formatINR } from "@/lib/api";
@@ -29,8 +30,10 @@ import type {
   AdminTicketMessage,
   AIActivityEvent,
   TicketAttachment,
+  TicketCopilotBrief,
 } from "@/lib/types";
 import { AdminBadge, AgentNameBadge } from "./AdminBadges";
+import { TicketIntelligencePanels } from "./TicketIntelligencePanels";
 
 const PIPELINE_STEPS: { agent: string; label: string }[] = [
   { agent: "orchestrator", label: "Orchestrator" },
@@ -70,6 +73,8 @@ export function TicketsMonitorTab({
   const [customerOrders, setCustomerOrders] = useState<AdminOrderSummary[]>([]);
   const [previewAttachment, setPreviewAttachment] = useState<TicketAttachment | null>(null);
   const [loadingEvents, setLoadingEvents] = useState(false);
+  const [copilotBrief, setCopilotBrief] = useState<TicketCopilotBrief | null>(null);
+  const [loadingCopilot, setLoadingCopilot] = useState(false);
   const [rerunning, setRerunning] = useState(false);
   const [expandedEvidenceId, setExpandedEvidenceId] = useState<string | null>(null);
 
@@ -104,10 +109,12 @@ export function TicketsMonitorTab({
       setTicketTxRef(null);
       setLinkedOrder(null);
       setCustomerOrders([]);
+      setCopilotBrief(null);
       return;
     }
     let cancelled = false;
     setLoadingEvents(true);
+    setLoadingCopilot(true);
     fetchAdminTicketEvents(token, activeTicket.id)
       .then((res) => {
         if (!cancelled) {
@@ -125,10 +132,33 @@ export function TicketsMonitorTab({
       .finally(() => {
         if (!cancelled) setLoadingEvents(false);
       });
+    fetchTicketCopilot(token, activeTicket.id)
+      .then((res) => {
+        if (!cancelled) setCopilotBrief(res);
+      })
+      .catch((err) => {
+        if (!cancelled) onAuthError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCopilot(false);
+      });
     return () => {
       cancelled = true;
     };
   }, [activeTicket?.id, token, onAuthError]);
+
+  async function reloadCopilotBrief() {
+    if (!activeTicket) return;
+    setLoadingCopilot(true);
+    try {
+      const res = await fetchTicketCopilot(token, activeTicket.id);
+      setCopilotBrief(res);
+    } catch (err) {
+      onAuthError(err);
+    } finally {
+      setLoadingCopilot(false);
+    }
+  }
 
   async function handleRerunOrchestrator() {
     if (!activeTicket) return;
@@ -146,6 +176,7 @@ export function TicketsMonitorTab({
       setTicketTxRef(evRes.transaction_reference || null);
       setLinkedOrder(evRes.linked_order || null);
       setCustomerOrders(evRes.customer_orders || []);
+      await reloadCopilotBrief();
     } catch (err) {
       onAuthError(err);
       onNotify(
@@ -274,6 +305,27 @@ export function TicketsMonitorTab({
                         reclassified
                       </span>
                     )}
+                    {(() => {
+                      const sum = t.ai_summary as {
+                        classification?: { secondary_issues?: string[] };
+                        fraud_signals?: { requires_human_review?: boolean };
+                      } | null;
+                      const secLen = sum?.classification?.secondary_issues?.length || 0;
+                      return (
+                        <>
+                          {secLen > 0 && (
+                            <span className="rounded bg-teal-50 px-1.5 py-0.5 font-medium text-teal-800">
+                              +{secLen} labels
+                            </span>
+                          )}
+                          {sum?.fraud_signals?.requires_human_review && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-800">
+                              risk review
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </button>
               );
@@ -493,6 +545,18 @@ export function TicketsMonitorTab({
                 </div>
               );
             })()}
+
+            {/* Predictive Intelligence, SLA Countdown, Customer Memory, Fraud Risk & AI Copilot */}
+            <TicketIntelligencePanels
+              token={token}
+              ticket={activeTicket}
+              copilot={copilotBrief}
+              loadingCopilot={loadingCopilot}
+              onRefreshAll={onRefreshAll}
+              onReloadCopilot={reloadCopilotBrief}
+              onNotify={onNotify}
+              onAuthError={onAuthError}
+            />
 
             {/* Customer Submitted Evidence (Transaction / UTR Refs & Screenshots) */}
             {(ticketTxRef || customerAttachments.length > 0 || ticketMessages.some((m) => m.sender_type === "customer")) && (

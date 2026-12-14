@@ -223,6 +223,90 @@ class ZendoraOrchestrator:
             False,
         )
 
+    def _build_enriched_intelligence(
+        self,
+        db: SupabaseClient,
+        ctx: OrchestratorContext,
+        *,
+        ticket_snapshot: dict[str, Any],
+        extra_sla_trigger: str | None = None,
+    ) -> dict[str, Any]:
+        """Compute Predictive Risk, SLA, Customer Memory, Fraud Indicators, and RAG trace safely."""
+        from app.services.intelligence_service import (
+            build_customer_memory_context,
+            compute_predictive_intelligence,
+            compute_ticket_sla_state,
+            evaluate_ticket_fraud_signals,
+            get_sla_policy_config,
+        )
+
+        cls_data = ctx.classification or {}
+        inv_data = ctx.investigation_findings or {}
+        res_data = ctx.resolution_result or {}
+
+        target_order_id = (
+            res_data.get("updated_order_id")
+            or res_data.get("recovered_order_id")
+            or inv_data.get("target_order_id")
+            or ticket_snapshot.get("order_id")
+        )
+        target_payment_id = (
+            res_data.get("target_payment_id")
+            or inv_data.get("target_payment_id")
+            or ticket_snapshot.get("payment_id")
+        )
+
+        customer_memory = build_customer_memory_context(
+            db,
+            customer_id=ctx.customer_id,
+            current_ticket_id=ticket_snapshot["id"],
+            subject=str(ticket_snapshot.get("subject") or ""),
+            description=str(ticket_snapshot.get("description") or ""),
+            category_hint=cls_data.get("category"),
+            order_id=target_order_id,
+            payment_id=target_payment_id,
+        )
+        sla_targets = get_sla_policy_config(db)
+        temp_ticket = {
+            **ticket_snapshot,
+            "priority": cls_data.get("priority") or ticket_snapshot.get("priority", "medium"),
+        }
+        sla_state = compute_ticket_sla_state(temp_ticket, sla_targets)
+        if extra_sla_trigger:
+            sla_state["escalation_history"] = list(sla_state.get("escalation_history") or []) + [
+                {
+                    "timestamp": str(ticket_snapshot.get("updated_at") or ""),
+                    "trigger": extra_sla_trigger,
+                    "reason": ctx.escalation_reason or "Orchestrator escalation",
+                }
+            ]
+        predictive = compute_predictive_intelligence(
+            db,
+            ticket=temp_ticket,
+            understanding=ctx.understanding or {},
+            classification=cls_data,
+            customer_memory=customer_memory,
+            sla_info=sla_state,
+        )
+        if predictive.get("escalation_risk") in ("elevated", "high", "critical"):
+            sla_state["ai_escalation_recommended"] = True
+        fraud_signals = evaluate_ticket_fraud_signals(
+            db,
+            customer_id=ctx.customer_id,
+            ticket=ticket_snapshot,
+            understanding=ctx.understanding or {},
+            investigation_findings=inv_data,
+        )
+        out: dict[str, Any] = {
+            "customer_memory": customer_memory,
+            "sla": sla_state,
+            "predictive_intelligence": predictive,
+            "fraud_signals": fraud_signals,
+        }
+        if res_data.get("rag_trace"):
+            out["rag_trace"] = res_data["rag_trace"]
+        return out
+
     def _apply_context_updates(
         self, ctx: OrchestratorContext, result: AgentStepResult
     ) -> None:
@@ -425,6 +509,16 @@ class ZendoraOrchestrator:
                             human_handover=True,
                         )
                     )
+                    esc_extra: dict[str, Any] = {}
+                    try:
+                        esc_extra = self._build_enriched_intelligence(
+                            db,
+                            ctx,
+                            ticket_snapshot=ctx.ticket,
+                            extra_sla_trigger="orchestrator_escalation",
+                        )
+                    except Exception:
+                        esc_extra = {}
                     updated_ticket = transition_ticket_status(
                         db,
                         ctx.ticket,
@@ -432,12 +526,19 @@ class ZendoraOrchestrator:
                         customer_safe_status=ctx.customer_safe_status,
                         customer_safe_reply=ctx.customer_safe_reply,
                         internal_fields={
+                            "category": ctx.classification.get("category") or ctx.ticket.get("category"),
+                            "department": ctx.classification.get("department") or ctx.ticket.get("department"),
+                            "priority": ctx.classification.get("priority") or ctx.ticket.get("priority", "medium"),
+                            "urgency": ctx.classification.get("urgency") or ctx.ticket.get("urgency", "normal"),
                             "ai_summary": {
                                 "orchestrator_run_id": run_id,
+                                "understanding": ctx.understanding,
+                                "classification": ctx.classification,
                                 "escalated": True,
                                 "escalation_reason": ctx.escalation_reason,
                                 "retry_count": ctx.retry_count,
-                            }
+                                **esc_extra,
+                            },
                         },
                         append_support_message=True,
                     )
@@ -461,6 +562,20 @@ class ZendoraOrchestrator:
             final_status, safe_status, safe_reply, append_msg = self._determine_final_outcome(
                 ctx
             )
+            enriched_extra: dict[str, Any] = {}
+            try:
+                enriched_extra = self._build_enriched_intelligence(
+                    db,
+                    ctx,
+                    ticket_snapshot=ctx.ticket,
+                    extra_sla_trigger=(
+                        "orchestrator_outcome_escalated"
+                        if final_status == "escalated"
+                        else None
+                    ),
+                )
+            except Exception:
+                enriched_extra = {}
             ai_summary = {
                 "orchestrator_run_id": run_id,
                 "understanding": ctx.understanding,
@@ -470,6 +585,7 @@ class ZendoraOrchestrator:
                 "resolution_result": ctx.resolution_result,
                 "validation_result": ctx.validation_result,
                 "retry_count": ctx.retry_count,
+                **enriched_extra,
             }
             resolved_order_link = (
                 ctx.resolution_result.get("updated_order_id")

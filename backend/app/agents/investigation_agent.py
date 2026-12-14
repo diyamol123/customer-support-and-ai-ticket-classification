@@ -286,6 +286,8 @@ class InvestigationAgent:
             if (
                 not has_submitted_proof
                 and not conflicts_detected
+                and not ctx.classification.get("needs_low_confidence_review")
+                and ctx.classification.get("issue_type") != "general_support"
                 and is_general_knowledge_query(
                     combined_claim_text,
                     understanding,
