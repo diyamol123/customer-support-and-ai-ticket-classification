@@ -4,16 +4,26 @@ plus strict customer/admin isolation and zero production DB side-effects in Eval
 
 from datetime import datetime, timedelta, timezone
 import json
-from typing import Any
+from typing import Any, Iterator
 import uuid
 import httpx
 from fastapi.testclient import TestClient
+import pytest
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.security import hash_password
 from app.db.supabase_client import SupabaseClient
 from app.dependencies import get_db
 from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def _offline_gemini(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep Milestone 13 tests offline, sub-second, and deterministic regardless of .env GEMINI_API_KEY."""
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 class Milestone13MockStore:

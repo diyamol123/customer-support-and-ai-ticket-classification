@@ -13,10 +13,27 @@ import uuid
 
 from app.agents.classification_agent import reclassify_from_investigation_evidence
 from app.agents.registry import get_functional_agents
+from app.ai.gemini_client import GeminiClient
+from app.core.config import Settings
 from app.db.supabase_client import SupabaseClient
 from app.orchestrator.contracts import OrchestratorContext
 
 EVAL_DATASET_VERSION = "v1.0-zendora-regression"
+_SHARED_READ_TABLES = ("policies", "products", "categories", "system_config")
+
+
+def _build_offline_eval_gemini() -> GeminiClient:
+    """Return a deterministic offline GeminiClient so eval runs do not stall or flake on network calls."""
+    return GeminiClient(
+        Settings(
+            app_name="Zendora Eval Lab",
+            app_env="eval",
+            supabase_url="",
+            supabase_service_role_key="",
+            supabase_anon_key="",
+            gemini_api_key="",
+        )
+    )
 
 
 class ReadOnlyEvalDB:
@@ -26,9 +43,11 @@ class ReadOnlyEvalDB:
         self,
         source_db: SupabaseClient,
         fixture_tables: dict[str, list[dict[str, Any]]],
+        preloaded_shared: dict[str, list[dict[str, Any]]] | None = None,
     ) -> None:
         self._source = source_db
         self._fixtures = {k: [dict(r) for r in v] for k, v in fixture_tables.items()}
+        self._preloaded = preloaded_shared if preloaded_shared is not None else {}
 
     def _match_filters(self, row: dict[str, Any], filters: dict[str, str] | None) -> bool:
         if not filters:
@@ -54,17 +73,27 @@ class ReadOnlyEvalDB:
     ) -> list[dict[str, Any]]:
         if table in self._fixtures:
             rows = [dict(r) for r in self._fixtures[table] if self._match_filters(r, filters)]
-            if limit is not None:
-                rows = rows[:limit]
-            return rows
-        if table in ("policies", "products", "categories", "system_config"):
+        elif table in self._preloaded:
+            rows = [dict(r) for r in self._preloaded[table] if self._match_filters(r, filters)]
+        elif table in _SHARED_READ_TABLES:
             try:
-                return self._source.select(
-                    table, columns=columns, filters=filters, order=order, limit=limit
-                )
+                rows = [
+                    dict(r)
+                    for r in self._source.select(
+                        table, columns=columns, filters=filters, order=order, limit=limit
+                    )
+                ]
             except Exception:
                 return []
-        return []
+        else:
+            return []
+
+        if order:
+            col, direction = (order.split(".") + ["asc"])[:2]
+            rows.sort(key=lambda r: str(r.get(col, "")), reverse=(direction == "desc"))
+        if limit is not None:
+            rows = rows[:limit]
+        return rows
 
     def select_one(
         self,
@@ -375,9 +404,22 @@ def get_eval_dataset() -> dict[str, Any]:
     }
 
 
+def _preload_shared_tables(real_db: SupabaseClient) -> dict[str, list[dict[str, Any]]]:
+    shared: dict[str, list[dict[str, Any]]] = {}
+    for table in _SHARED_READ_TABLES:
+        try:
+            shared[table] = real_db.select(table)
+        except Exception:
+            shared[table] = []
+    return shared
+
+
 def _evaluate_single_case(
     real_db: SupabaseClient,
     case: dict[str, Any],
+    *,
+    preloaded_shared: dict[str, list[dict[str, Any]]] | None = None,
+    gemini: GeminiClient | None = None,
 ) -> dict[str, Any]:
     customer_id = "39000000-0000-4000-8000-000000000099"
     ticket_id = str(uuid.uuid4())
@@ -388,7 +430,7 @@ def _evaluate_single_case(
         subject=str(case.get("subject") or case.get("description") or "Eval Case")[:120],
         description=str(case.get("description") or ""),
     )
-    eval_db = ReadOnlyEvalDB(real_db, fixtures)
+    eval_db = ReadOnlyEvalDB(real_db, fixtures, preloaded_shared=preloaded_shared)
     ticket = fixtures["tickets"][0]
     ctx = OrchestratorContext(
         orchestrator_run_id=str(uuid.uuid4()),
@@ -398,7 +440,10 @@ def _evaluate_single_case(
         max_retries=0,
     )
 
-    agents = get_functional_agents(execute_mutations=False)
+    agents = get_functional_agents(
+        execute_mutations=False,
+        gemini=gemini or _build_offline_eval_gemini(),
+    )
     agent_decisions: list[dict[str, Any]] = []
     evidence_buffer: list[dict[str, Any]] = []
     escalated = False
@@ -571,10 +616,21 @@ def run_eval_lab(
     real_db: SupabaseClient,
     *,
     custom_case: dict[str, Any] | None = None,
+    use_live_llm: bool = False,
 ) -> dict[str, Any]:
     """Run either the full regression dataset or a single custom test complaint in read-only dry-run."""
     cases = [custom_case] if custom_case else EVAL_DATASET
-    results = [_evaluate_single_case(real_db, c) for c in cases]
+    preloaded_shared = _preload_shared_tables(real_db)
+    gemini_client = None if use_live_llm else _build_offline_eval_gemini()
+    results = [
+        _evaluate_single_case(
+            real_db,
+            c,
+            preloaded_shared=preloaded_shared,
+            gemini=gemini_client,
+        )
+        for c in cases
+    ]
     passed_count = sum(1 for r in results if r["passed"])
     return {
         "dataset_version": EVAL_DATASET_VERSION if not custom_case else "custom-sandbox",

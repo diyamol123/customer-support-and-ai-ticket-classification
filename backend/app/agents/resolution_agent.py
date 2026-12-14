@@ -10,6 +10,7 @@ INR 500 threshold:
 from typing import Any
 
 from app.agents.tools import tool_get_auto_refund_limit
+from app.ai.gemini_client import GeminiClient
 from app.db.supabase_client import SupabaseClient
 from app.orchestrator.contracts import AgentStepResult, OrchestratorContext
 from app.services.resolution_service import (
@@ -23,8 +24,13 @@ class ResolutionAgent:
 
     agent_name = "resolution_agent"
 
-    def __init__(self, execute_mutations: bool = True):
+    def __init__(
+        self,
+        execute_mutations: bool = True,
+        gemini: GeminiClient | None = None,
+    ):
         self.execute_mutations = execute_mutations
+        self._gemini = gemini
 
     def run(self, db: SupabaseClient, ctx: OrchestratorContext) -> AgentStepResult:
         inv = ctx.investigation_findings
@@ -317,6 +323,7 @@ class ResolutionAgent:
                 customer_id=ctx.customer_id,
                 question=question,
                 ticket=ctx.ticket,
+                gemini=self._gemini,
             )
             resolution["plan"] = "answer_knowledge_inquiry"
             resolution["assistant_reply"] = kb_res["reply"]
