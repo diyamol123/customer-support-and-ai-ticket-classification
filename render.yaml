@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: zendora-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_NAME
+        value: Zendora API
+      - key: APP_ENV
+        value: production
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: TOKEN_TTL_HOURS
+        value: "24"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CORS_ORIGIN_REGEX
+        value: https://.*\.vercel\.app
+      - key: AUTO_REFUND_MAX_AMOUNT
+        value: "500"
+      - key: SILENT_INCIDENT_THRESHOLD
+        value: "4"
+      - key: CLUSTERING_SIMILARITY_THRESHOLD
+        value: "0.78"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3-flash-preview

@@ -1,0 +1,19 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --zendora-navy: #0B1733;
+  --zendora-white: #FFFFFF;
+  --zendora-teal: #14B8A6;
+  --zendora-surface: #F3F6FA;
+  --zendora-border: #D8DEE8;
+  --zendora-muted: #64748B;
+}
+
+body {
+  background-color: var(--zendora-white);
+  color: var(--zendora-navy);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}

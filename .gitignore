@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Environment secrets (never commit .env!)
+.env
+.env.local
+.env.*.local
+
+# Frontend (Milestone 3+)
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+*.tsbuildinfo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Vercel local link metadata
+.vercel/
+*/.vercel/

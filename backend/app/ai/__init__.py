@@ -1,0 +1,1 @@
+"""AI / LLM helpers for Zendora's functional agents and semantic embeddings."""

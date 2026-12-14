@@ -1,0 +1,307 @@
+import type {
+  AdminAuthResponse,
+  AdminOrderSummary,
+  AdminOverviewResponse,
+  AdminTicket,
+  AdminTicketMessage,
+  AdminUser,
+  AIActivityEvent,
+  ApprovalDecisionResponse,
+  ClusterDetailResponse,
+  ClusterGroupResolveResponse,
+  ClusterRunResponse,
+  HumanApprovalRequest,
+  Incident,
+  IncidentDetailResponse,
+  OrderRecoveryResponse,
+  PolicySimulationResponse,
+  Refund,
+  SemanticCluster,
+  SilentRemediateResponse,
+  SilentScanResponse,
+  TicketAttachment,
+} from "./types";
+
+const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000"
+).replace(/\/$/, "");
+
+export const ADMIN_TOKEN_KEY = "zendora_admin_token";
+export const ADMIN_USER_KEY = "zendora_admin_user";
+
+export class AdminApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function getStoredAdminAuth(): { token: string; user: AdminUser } | null {
+  if (typeof window === "undefined") return null;
+  const token = localStorage.getItem(ADMIN_TOKEN_KEY);
+  const rawUser = localStorage.getItem(ADMIN_USER_KEY);
+  if (!token || !rawUser) return null;
+  try {
+    const user = JSON.parse(rawUser) as AdminUser;
+    if (!user?.id || !user?.email) return null;
+    return { token, user };
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredAdminAuth(auth: AdminAuthResponse): void {
+  if (typeof window === "undefined") return;
+  localStorage.setItem(ADMIN_TOKEN_KEY, auth.access_token);
+  localStorage.setItem(ADMIN_USER_KEY, JSON.stringify(auth.user));
+}
+
+export function clearStoredAdminAuth(): void {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem(ADMIN_TOKEN_KEY);
+  localStorage.removeItem(ADMIN_USER_KEY);
+}
+
+async function adminRequest<T>(
+  path: string,
+  options: {
+    method?: string;
+    token?: string | null;
+    body?: unknown;
+  } = {}
+): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (options.token) {
+    headers["Authorization"] = `Bearer ${options.token}`;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method: options.method || "GET",
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      cache: "no-store",
+    });
+  } catch {
+    throw new AdminApiError(
+      "Unable to reach Zendora backend API. Ensure the backend service is running and NEXT_PUBLIC_API_URL is configured.",
+      0
+    );
+  }
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const msg =
+      typeof data?.detail === "string"
+        ? data.detail
+        : `Request failed (${response.status})`;
+    throw new AdminApiError(msg, response.status);
+  }
+  return data as T;
+}
+
+export async function loginAdmin(
+  email: string,
+  password: string
+): Promise<AdminAuthResponse> {
+  return adminRequest<AdminAuthResponse>("/api/auth/admin/login", {
+    method: "POST",
+    body: { email, password },
+  });
+}
+
+export async function fetchAdminTickets(token: string): Promise<AdminTicket[]> {
+  const res = await adminRequest<{ tickets: AdminTicket[] }>("/api/admin/tickets", {
+    token,
+  });
+  return res.tickets;
+}
+
+export async function fetchAdminTicketEvents(
+  token: string,
+  ticketId: string
+): Promise<{
+  ticket_id: string;
+  ticket_number: string;
+  ticket_status: string;
+  events: AIActivityEvent[];
+  messages?: AdminTicketMessage[];
+  customer_attachments?: TicketAttachment[];
+  transaction_reference?: string | null;
+  linked_order?: AdminOrderSummary | null;
+  customer_orders?: AdminOrderSummary[];
+}> {
+  return adminRequest(`/api/admin/tickets/${ticketId}/events`, { token });
+}
+
+export async function rerunTicketOrchestrator(
+  token: string,
+  ticketId: string,
+  forceRerun = true
+): Promise<{ orchestrator_run_id: string; status: string; ticket: AdminTicket }> {
+  return adminRequest(
+    `/api/admin/tickets/${ticketId}/orchestrate?force_rerun=${forceRerun ? "true" : "false"}`,
+    { method: "POST", token }
+  );
+}
+
+export async function fetchAdminApprovals(
+  token: string
+): Promise<HumanApprovalRequest[]> {
+  const res = await adminRequest<{ approvals: HumanApprovalRequest[] }>(
+    "/api/admin/approvals",
+    { token }
+  );
+  return res.approvals;
+}
+
+export async function decideAdminApproval(
+  token: string,
+  approvalId: string,
+  decision: "approved" | "rejected",
+  adminNotes: string
+): Promise<ApprovalDecisionResponse> {
+  return adminRequest<ApprovalDecisionResponse>(
+    `/api/admin/approvals/${approvalId}/decision`,
+    {
+      method: "POST",
+      token,
+      body: { decision, admin_notes: adminNotes },
+    }
+  );
+}
+
+export async function recoverAdminApprovalOrder(
+  token: string,
+  approvalId: string,
+  adminNotes = ""
+): Promise<OrderRecoveryResponse> {
+  return adminRequest<OrderRecoveryResponse>(
+    `/api/admin/approvals/${approvalId}/recover-order`,
+    {
+      method: "POST",
+      token,
+      body: { admin_notes: adminNotes },
+    }
+  );
+}
+
+export async function fetchAdminRefunds(token: string): Promise<Refund[]> {
+  const res = await adminRequest<{ refunds: Refund[] }>("/api/admin/refunds", {
+    token,
+  });
+  return res.refunds;
+}
+
+export async function fetchAdminClusters(token: string): Promise<SemanticCluster[]> {
+  const res = await adminRequest<{ clusters: SemanticCluster[] }>(
+    "/api/admin/clusters",
+    { token }
+  );
+  return res.clusters;
+}
+
+export async function fetchAdminClusterDetail(
+  token: string,
+  clusterId: string
+): Promise<ClusterDetailResponse> {
+  return adminRequest<ClusterDetailResponse>(`/api/admin/clusters/${clusterId}`, {
+    token,
+  });
+}
+
+export async function runAdminClustering(token: string): Promise<ClusterRunResponse> {
+  return adminRequest<ClusterRunResponse>("/api/admin/clusters/run", {
+    method: "POST",
+    token,
+  });
+}
+
+export async function resolveAdminClusterGroup(
+  token: string,
+  clusterId: string,
+  resolutionNote = ""
+): Promise<ClusterGroupResolveResponse> {
+  return adminRequest<ClusterGroupResolveResponse>(
+    `/api/admin/clusters/${clusterId}/resolve-group`,
+    {
+      method: "POST",
+      token,
+      body: { resolution_note: resolutionNote },
+    }
+  );
+}
+
+export async function fetchAdminIncidents(token: string): Promise<Incident[]> {
+  const res = await adminRequest<{ incidents: Incident[] }>("/api/admin/incidents", {
+    token,
+  });
+  return res.incidents;
+}
+
+export async function fetchAdminIncidentDetail(
+  token: string,
+  incidentId: string
+): Promise<IncidentDetailResponse> {
+  return adminRequest<IncidentDetailResponse>(`/api/admin/incidents/${incidentId}`, {
+    token,
+  });
+}
+
+export async function scanAdminSilentIncidents(
+  token: string
+): Promise<SilentScanResponse> {
+  return adminRequest<SilentScanResponse>("/api/admin/incidents/scan", {
+    method: "POST",
+    token,
+  });
+}
+
+export async function updateAdminIncidentStatus(
+  token: string,
+  incidentId: string,
+  status: Incident["status"],
+  notes: string
+): Promise<{ incident: Incident; notes_recorded: string; updated_by: string }> {
+  return adminRequest(`/api/admin/incidents/${incidentId}/status`, {
+    method: "PATCH",
+    token,
+    body: { status, notes },
+  });
+}
+
+export async function remediateAdminSilentIncident(
+  token: string,
+  incidentId: string,
+  remediationNote = ""
+): Promise<SilentRemediateResponse> {
+  return adminRequest<SilentRemediateResponse>(
+    `/api/admin/incidents/${incidentId}/remediate`,
+    {
+      method: "POST",
+      token,
+      body: { remediation_note: remediationNote },
+    }
+  );
+}
+
+export async function fetchAdminOverview(
+  token: string
+): Promise<AdminOverviewResponse> {
+  return adminRequest<AdminOverviewResponse>("/api/admin/overview", { token });
+}
+
+export async function fetchPolicySimulation(
+  token: string,
+  threshold: number
+): Promise<PolicySimulationResponse> {
+  return adminRequest<PolicySimulationResponse>(
+    `/api/admin/policy-simulation?threshold=${encodeURIComponent(threshold)}`,
+    { token }
+  );
+}
