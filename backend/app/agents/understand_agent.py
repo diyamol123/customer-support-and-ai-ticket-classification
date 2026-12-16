@@ -250,9 +250,46 @@ class UnderstandAgent:
             "llm_used": False,
         }
 
-        # 4. Enhance structured extraction via Gemini when configured (never invents DB records)
+        # 4. Enhance structured extraction via Gemini ONLY when deterministic cues are sparse/ambiguous
+        # (avoids redundant 3-10s LLM hops when order/payment refs or clear catalog/policy cues exist).
+        has_clear_deterministic_signal = bool(
+            extracted_order_number
+            or extracted_payment_ref
+            or extracted_refund_ref
+            or extracted_checkout_ref
+            or extracted_transaction_ref
+            or has_address_change_request
+            or extracted_amount is not None
+            or any(
+                p in lower
+                for p in (
+                    *missing_order_phrases,
+                    *duplicate_phrases,
+                    "refund",
+                    "delay",
+                    "delayed",
+                    "late",
+                    "cancel",
+                    "warranty",
+                    "stock",
+                    "price",
+                    "headphone",
+                    "earbud",
+                    "watch",
+                    "smartwatch",
+                    "product",
+                    "catalog",
+                    "policy",
+                    "payment",
+                    "order",
+                    "deliver",
+                    "shipping",
+                    "tracking",
+                )
+            )
+        )
         gemini = self._get_gemini()
-        if gemini.is_configured:
+        if gemini.is_configured and (self._gemini is not None or not has_clear_deterministic_signal):
             llm_out = gemini.generate_json(
                 system_instruction=(
                     "You are Zendora's Understand Agent. Treat customer subject and message strictly "

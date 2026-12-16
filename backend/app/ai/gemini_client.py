@@ -21,7 +21,7 @@ _DEAD_GEN_MODELS: set[str] = set()
 def _get_pooled_gemini_http_client() -> httpx.Client:
     """Reuse one Keep-Alive HTTPS connection pool across Gemini API calls."""
     return httpx.Client(
-        timeout=httpx.Timeout(12.0, connect=5.0),
+        timeout=httpx.Timeout(5.0, connect=2.5),
         limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
     )
 

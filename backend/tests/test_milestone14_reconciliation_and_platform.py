@@ -1083,5 +1083,73 @@ def test_rbac_isolation_and_modules_1_to_10_platform_apis() -> None:
         # Guarantee Eval Lab created ZERO real orders or refunds
         assert len(store.tables["orders"]) == orders_snap
         assert len(store.tables["refunds"]) == refunds_snap
+
+        # 10. Verify N+1 batching in list_customer_tickets preserves isolation & messages cleanly
+        cust_tkts = client.get("/api/helpdesk/tickets", headers=cust_hdr)
+        assert cust_tkts.status_code == 200
+        returned_tkts = cust_tkts.json()["tickets"]
+        assert len(returned_tkts) >= 2
+        assert all(t["id"] != store.tkt_cust_b_id for t in returned_tkts)
     finally:
         app.dependency_overrides.clear()
+
+
+def test_chatbot_skips_redundant_llm_calls_on_clear_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Clear catalog Q&A and ref-backed complaints must skip Understand/Classify LLM hops."""
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key-for-routing-check")
+    get_settings.cache_clear()
+    client, store, _ = _build_client()
+    calls: list[str] = []
+
+    def counting_gen_json(self, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append("generate_json")
+        return None
+
+    def counting_gen_text(self, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append("generate_text")
+        return "Zendora BassPods Lite (ZND-M14-450) is ₹450 and currently in stock."
+
+    monkeypatch.setattr("app.ai.gemini_client.GeminiClient.generate_json", counting_gen_json)
+    monkeypatch.setattr("app.ai.gemini_client.GeminiClient.generate_text", counting_gen_text)
+
+    try:
+        cust_tok = client.post(
+            "/api/auth/customer/login",
+            json={"email": "aarav.m14@zendora.demo", "password": "demo1234"},
+        ).json()["access_token"]
+        hdr = {"Authorization": f"Bearer {cust_tok}"}
+
+        calls.clear()
+        qa_res = client.post(
+            "/api/helpdesk/tickets",
+            json={
+                "channel": "chat",
+                "subject": "Headphones stock",
+                "message": "What wireless headphones or smartwatches are in stock?",
+            },
+            headers=hdr,
+        )
+        assert qa_res.status_code == 201
+        assert calls == ["generate_text"]
+        assert "BassPods Lite" in (qa_res.json()["ticket"]["customer_safe_reply"] or "")
+
+        calls.clear()
+        rec_res = client.post(
+            "/api/helpdesk/tickets",
+            json={
+                "channel": "chat",
+                "subject": "Money cut order missing",
+                "message": "My payment ZND-PAY-CHATREC was deducted but my order was not placed.",
+                "payment_id": store.pay_complaint_recover_id,
+                "transaction_reference": "ZND-PAY-CHATREC",
+            },
+            headers=hdr,
+        )
+        assert rec_res.status_code == 201
+        assert "generate_json" not in calls
+        assert "ZND-ORD-" in (rec_res.json()["ticket"]["customer_safe_reply"] or "")
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()

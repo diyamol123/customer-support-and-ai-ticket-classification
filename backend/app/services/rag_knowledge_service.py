@@ -143,7 +143,10 @@ def _tokenize(text: str) -> set[str]:
 
 
 def _collect_passages(
-    db: SupabaseClient, *, include_internal: bool = False
+    db: SupabaseClient,
+    *,
+    include_internal: bool = False,
+    preloaded_products: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     passages: list[dict[str, Any]] = []
 
@@ -196,15 +199,18 @@ def _collect_passages(
             }
         )
 
-    try:
-        products = db.select(
-            "products",
-            columns="sku,name,description,price,stock_quantity,is_active",
-            filters={"is_active": "eq.true"},
-            limit=30,
-        )
-    except Exception:
-        products = []
+    if preloaded_products is not None:
+        products = [p for p in preloaded_products if p.get("is_active", True) is not False][:30]
+    else:
+        try:
+            products = db.select(
+                "products",
+                columns="sku,name,description,price,stock_quantity,is_active",
+                filters={"is_active": "eq.true"},
+                limit=30,
+            )
+        except Exception:
+            products = []
 
     for prod in products:
         passages.append(
@@ -232,9 +238,14 @@ def retrieve_grounded_knowledge(
     *,
     include_internal: bool = False,
     top_k: int = 4,
+    preloaded_products: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Retrieve ranked authoritative passages with citations and sufficiency scoring."""
-    passages = _collect_passages(db, include_internal=include_internal)
+    passages = _collect_passages(
+        db,
+        include_internal=include_internal,
+        preloaded_products=preloaded_products,
+    )
     q_tokens = _tokenize(query)
     q_lower = (query or "").lower()
 

@@ -408,7 +408,15 @@ def create_customer_ticket(
             "pending_approval",
             "awaiting_customer",
         ):
-            return get_customer_ticket(db, customer_id, ticket["id"])
+            msgs = db.select(
+                "ticket_messages",
+                filters={"ticket_id": f"eq.{ticket['id']}", "is_customer_visible": "eq.true"},
+                order="created_at.asc",
+            )
+            products_cache = _load_products_if_referenced(db, msgs)
+            return sanitize_ticket_for_customer(
+                updated_ticket, msgs, products_cache=products_cache
+            )
         return sanitize_ticket_for_customer(updated_ticket, msg_rows)
     except Exception:
         # Never block ticket creation if orchestrator hits an unexpected infra error.
@@ -456,15 +464,40 @@ def list_customer_tickets(
         filters={"customer_id": f"eq.{customer_id}"},
         order="created_at.desc",
     )
+    if not tickets:
+        return []
+
+    ticket_ids = [str(t["id"]) for t in tickets if t.get("id")]
+    msgs_by_ticket: dict[str, list[dict[str, Any]]] = {tid: [] for tid in ticket_ids}
+    # Batch message fetch in chunks of 50 to eliminate 30+ serial N+1 round-trips
+    for start in range(0, len(ticket_ids), 50):
+        chunk = ticket_ids[start : start + 50]
+        try:
+            batch_msgs = db.select(
+                "ticket_messages",
+                filters={
+                    "ticket_id": f"in.({','.join(chunk)})",
+                    "is_customer_visible": "eq.true",
+                },
+                order="created_at.asc",
+            )
+            for m in batch_msgs:
+                tid = str(m.get("ticket_id") or "")
+                if tid in msgs_by_ticket:
+                    msgs_by_ticket[tid].append(m)
+        except Exception:
+            for tid in chunk:
+                msgs_by_ticket[tid] = db.select(
+                    "ticket_messages",
+                    filters={"ticket_id": f"eq.{tid}", "is_customer_visible": "eq.true"},
+                    order="created_at.asc",
+                )
+
     products_cache: list[dict[str, Any]] | None = None
     loaded_products = False
     results: list[dict[str, Any]] = []
     for ticket in tickets:
-        msgs = db.select(
-            "ticket_messages",
-            filters={"ticket_id": f"eq.{ticket['id']}", "is_customer_visible": "eq.true"},
-            order="created_at.asc",
-        )
+        msgs = msgs_by_ticket.get(str(ticket["id"]), [])
         if not loaded_products:
             maybe = _load_products_if_referenced(db, msgs)
             if maybe is not None:

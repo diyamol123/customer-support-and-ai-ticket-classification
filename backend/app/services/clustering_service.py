@@ -348,14 +348,15 @@ def _derive_cluster_label_and_summary(
     ticket: dict[str, Any],
     category: str,
     gemini_client: GeminiClient | None = None,
+    use_llm: bool = True,
 ) -> tuple[str, str]:
     """Generate a concise cluster label and summary from complaint content."""
     subj = str(ticket.get("subject", "")).strip()
     desc = str(ticket.get("description", "")).strip()
     lowered = f"{subj} {desc}".lower()
 
-    client = gemini_client or get_gemini_client()
-    if client.is_configured:
+    client = gemini_client or (get_gemini_client() if use_llm else None)
+    if use_llm and client and client.is_configured:
         parsed = client.generate_json(
             system_instruction=(
                 "You name semantic customer support complaint clusters. "
@@ -765,6 +766,7 @@ def cluster_single_ticket(
     open_clusters_cache: list[dict[str, Any]] | None = None,
     config_cache: dict[str, Any] | None = None,
     skip_existing_link_check: bool = False,
+    use_llm: bool = True,
 ) -> dict[str, Any]:
     """Embed a ticket, assign it to a matching semantic cluster or create one, and trigger checks."""
     run_id = orchestrator_run_id or str(uuid.uuid4())
@@ -951,7 +953,10 @@ def cluster_single_ticket(
 
     # Create new cluster
     label, summary = _derive_cluster_label_and_summary(
-        ticket, category, gemini_client=gemini_client
+        ticket,
+        category,
+        gemini_client=gemini_client,
+        use_llm=use_llm,
     )
     cluster_code = _gen_cluster_code()
     created_rows = db.insert(

@@ -1048,6 +1048,7 @@ def persist_ticket_intelligence_tables(
     classification: dict[str, Any],
     predictive: dict[str, Any],
     fraud_signals: dict[str, Any],
+    is_new_ticket: bool = False,
 ) -> None:
     """Best-effort persistence into normalized prediction/label/fraud tables (falls back cleanly if unmigrated)."""
     tid = ticket["id"]
@@ -1069,25 +1070,32 @@ def persist_ticket_intelligence_tables(
         "probability_calibrated": False,
         "model_type": predictive.get("model_type", "feature_risk_heuristic_v2"),
     }
-    if not _safe_update(db, "ticket_predictions", {"ticket_id": f"eq.{tid}"}, pred_payload):
+    if is_new_ticket:
+        _safe_insert(db, "ticket_predictions", pred_payload)
+    elif not _safe_update(db, "ticket_predictions", {"ticket_id": f"eq.{tid}"}, pred_payload):
         _safe_insert(db, "ticket_predictions", pred_payload)
 
-    for lbl in classification.get("all_labels") or []:
-        cat = str(lbl.get("label") or "")
-        role = str(lbl.get("role") or "secondary")
-        if cat:
-            _safe_insert(
-                db,
-                "ticket_issue_labels",
-                {
-                    "ticket_id": tid,
-                    "category": cat,
-                    "department": classification.get("department", "customer_care"),
-                    "label_role": role if role in ("primary", "secondary", "additional") else "secondary",
-                    "confidence": classification.get("confidence"),
-                    "cues": lbl.get("cues", []),
-                },
-            )
+    label_rows = [
+        {
+            "ticket_id": tid,
+            "category": str(lbl.get("label") or ""),
+            "department": classification.get("department", "customer_care"),
+            "label_role": (
+                str(lbl.get("role") or "secondary")
+                if str(lbl.get("role") or "secondary") in ("primary", "secondary", "additional")
+                else "secondary"
+            ),
+            "confidence": classification.get("confidence"),
+            "cues": lbl.get("cues", []),
+        }
+        for lbl in (classification.get("all_labels") or [])
+        if str(lbl.get("label") or "")
+    ]
+    if label_rows:
+        try:
+            db.insert("ticket_issue_labels", label_rows)
+        except Exception:
+            pass
 
     if fraud_signals.get("indicators"):
         f_payload = {
@@ -1099,7 +1107,9 @@ def persist_ticket_intelligence_tables(
             "recommended_investigation": fraud_signals.get("recommended_investigation", ""),
             "review_status": fraud_signals.get("review_status", "pending_review"),
         }
-        if not _safe_update(db, "fraud_risk_signals", {"ticket_id": f"eq.{tid}"}, f_payload):
+        if is_new_ticket:
+            _safe_insert(db, "fraud_risk_signals", f_payload)
+        elif not _safe_update(db, "fraud_risk_signals", {"ticket_id": f"eq.{tid}"}, f_payload):
             _safe_insert(db, "fraud_risk_signals", f_payload)
 
 

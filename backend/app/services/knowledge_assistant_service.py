@@ -310,7 +310,10 @@ def _format_inr(amount: Any) -> str:
 
 
 def _load_customer_and_store_context(
-    db: SupabaseClient, customer_id: str
+    db: SupabaseClient,
+    customer_id: str,
+    *,
+    include_account_history: bool = True,
 ) -> dict[str, Any]:
     """Gather active catalog products/categories plus scoped customer account records."""
     raw_products = db.select("products", order="sku.asc")
@@ -318,38 +321,49 @@ def _load_customer_and_store_context(
     categories = db.select("categories")
     cat_by_id = {c["id"]: c.get("name", "") for c in categories if c.get("id")}
 
-    orders = db.select(
-        "orders",
-        columns="id,order_number,total_amount,status,shipping_address,created_at",
-        filters={"customer_id": f"eq.{customer_id}"},
-        order="created_at.desc",
-        limit=8,
-    )
+    orders: list[dict[str, Any]] = []
     deliveries_by_order: dict[str, dict[str, Any]] = {}
-    for o in orders:
-        d_rows = db.select(
-            "deliveries",
-            columns="order_id,tracking_number,carrier,status,current_hub,delay_reason",
-            filters={"order_id": f"eq.{o['id']}"},
-            limit=1,
-        )
-        if d_rows:
-            deliveries_by_order[o["id"]] = d_rows[0]
+    payments: list[dict[str, Any]] = []
+    refunds: list[dict[str, Any]] = []
 
-    payments = db.select(
-        "payments",
-        columns="id,payment_ref,order_id,amount,payment_method,status,created_at",
-        filters={"customer_id": f"eq.{customer_id}"},
-        order="created_at.desc",
-        limit=8,
-    )
-    refunds = db.select(
-        "refunds",
-        columns="id,refund_ref,amount,status,reason,created_at",
-        filters={"customer_id": f"eq.{customer_id}"},
-        order="created_at.desc",
-        limit=8,
-    )
+    if include_account_history:
+        orders = db.select(
+            "orders",
+            columns="id,order_number,total_amount,status,shipping_address,created_at",
+            filters={"customer_id": f"eq.{customer_id}"},
+            order="created_at.desc",
+            limit=8,
+        )
+        order_ids = [str(o["id"]) for o in orders if o.get("id")]
+        if order_ids:
+            order_id_set = set(order_ids)
+            try:
+                d_rows = db.select(
+                    "deliveries",
+                    columns="order_id,tracking_number,carrier,status,current_hub,delay_reason",
+                    filters={"order_id": f"in.({','.join(order_ids)})"},
+                )
+                for d in d_rows:
+                    oid = str(d.get("order_id") or "")
+                    if oid in order_id_set and oid not in deliveries_by_order:
+                        deliveries_by_order[oid] = d
+            except Exception:
+                pass
+
+        payments = db.select(
+            "payments",
+            columns="id,payment_ref,order_id,amount,payment_method,status,created_at",
+            filters={"customer_id": f"eq.{customer_id}"},
+            order="created_at.desc",
+            limit=8,
+        )
+        refunds = db.select(
+            "refunds",
+            columns="id,refund_ref,amount,status,reason,created_at",
+            filters={"customer_id": f"eq.{customer_id}"},
+            order="created_at.desc",
+            limit=8,
+        )
 
     return {
         "products": products,
@@ -733,7 +747,26 @@ def answer_customer_question(
     """Answer a product, store-environment, account-info, or RAG knowledge question safely."""
     from app.services.rag_knowledge_service import retrieve_grounded_knowledge
 
-    store_ctx = _load_customer_and_store_context(db, customer_id)
+    q_lower = (question or "").lower()
+    needs_acct = any(
+        cue in q_lower
+        for cue in (
+            "my ",
+            "mine",
+            "order",
+            "payment",
+            "refund",
+            "track",
+            "status",
+            "account",
+            "znd-",
+            "chk-",
+            "where can i get",
+        )
+    )
+    store_ctx = _load_customer_and_store_context(
+        db, customer_id, include_account_history=needs_acct
+    )
     cat_by_id = store_ctx["cat_by_id"]
 
     if is_prompt_injection_attempt(question):
@@ -743,7 +776,13 @@ def answer_customer_question(
         )
         return {"reply": reply, "llm_used": False, "refs": [], "rag": {"evidence_sufficiency": "insufficient", "citations": []}}
 
-    rag_res = retrieve_grounded_knowledge(db, question, include_internal=False, top_k=3)
+    rag_res = retrieve_grounded_knowledge(
+        db,
+        question,
+        include_internal=False,
+        top_k=3,
+        preloaded_products=store_ctx["products"],
+    )
     llm_client = gemini or get_gemini_client()
     history_text = " ".join((t.get("text") or "") for t in (history or []) if t.get("role") == "user")
     matched_products = _match_products_from_query(f"{history_text} {question}", store_ctx["products"], cat_by_id)

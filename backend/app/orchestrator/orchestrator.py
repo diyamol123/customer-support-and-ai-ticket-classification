@@ -584,6 +584,7 @@ class ZendoraOrchestrator:
                             orchestrator_run_id=run_id,
                             category_hint=ctx.classification.get("category"),
                             event_buffer=event_buffer,
+                            use_llm=False,
                         )
                     except Exception:
                         pass
@@ -656,6 +657,7 @@ class ZendoraOrchestrator:
                     classification=ctx.classification,
                     predictive=enriched_extra.get("predictive_intelligence") or {},
                     fraud_signals=enriched_extra.get("fraud_signals") or {},
+                    is_new_ticket=not bool(ctx.ticket.get("ai_summary")),
                 )
             except Exception:
                 pass
@@ -667,6 +669,7 @@ class ZendoraOrchestrator:
                         orchestrator_run_id=run_id,
                         category_hint=ctx.classification.get("category"),
                         event_buffer=event_buffer,
+                        use_llm=False,
                     )
                 except Exception:
                     pass
