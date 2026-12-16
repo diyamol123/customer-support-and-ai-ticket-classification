@@ -3,6 +3,7 @@ import type {
   CartResponse,
   Category,
   CheckoutResponse,
+  CustomerPrivacyPreferences,
   DemoScenarioCode,
   DemoScenarioInfo,
   Delivery,
@@ -606,4 +607,24 @@ export async function sendHelpdeskFollowup(
     }
     throw err;
   }
+}
+
+export async function fetchCustomerPrivacyPreferences(
+  token: string
+): Promise<CustomerPrivacyPreferences> {
+  return apiRequest<CustomerPrivacyPreferences>("/api/helpdesk/privacy", { token });
+}
+
+export async function updateCustomerPrivacyPreferences(
+  token: string,
+  payload: {
+    communication_preference?: "standard_concise" | "detailed_updates" | "priority_callback";
+    retention_opt_out?: boolean;
+  }
+): Promise<CustomerPrivacyPreferences> {
+  return apiRequest<CustomerPrivacyPreferences>("/api/helpdesk/privacy", {
+    method: "PATCH",
+    token,
+    body: payload,
+  });
 }

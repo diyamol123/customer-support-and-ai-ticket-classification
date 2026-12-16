@@ -55,6 +55,28 @@ class ResolutionAgent:
             "duplicate_prevented": False,
         }
 
+        # Pending/initiated payment must NEVER be treated as succeeded or recovered
+        if confirmed_issue == "payment_pending_unconfirmed":
+            resolution["plan"] = "escalate_pending_payment"
+            resolution["policy_code"] = "POL-PAY-01"
+            return AgentStepResult(
+                agent_name=self.agent_name,
+                operation="hold_pending_payment",
+                input_summary=f"Payment {target_payment_ref or 'pending'} is unconfirmed",
+                tool_invoked="tool_get_auto_refund_limit",
+                retrieved_record_refs=[target_payment_ref] if target_payment_ref else [],
+                evidence=resolution,
+                findings=(
+                    f"Payment {target_payment_ref or ''} is still pending/unconfirmed; "
+                    "holding order creation and refund until confirmation completes."
+                ),
+                decision="escalate_pending_payment",
+                needs_escalation=True,
+                escalation_reason="Payment is pending and awaiting confirmation.",
+                human_handover=True,
+                context_updates={"resolution_result": resolution},
+            )
+
         # Safety check: uncertain or conflicting records always escalate regardless of amount
         if conflicts_detected or not evidence_sufficient:
             resolution["plan"] = "escalate_uncertain_case"
@@ -139,6 +161,54 @@ class ResolutionAgent:
                 human_handover=(confirmed_issue == "delivery_address_already_dispatched"),
                 context_updates={"resolution_result": resolution},
             )
+
+        is_proactive_silent = str(ctx.trigger_source or "").startswith("proactive_silent:")
+        if (
+            not is_proactive_silent
+            and confirmed_issue == "payment_captured_order_missing"
+            and inv.get("recovery_eligible") is True
+            and target_payment_id
+            and self.execute_mutations
+        ):
+            from app.services.reconciliation_service import recover_order_for_payment
+
+            rec_res = recover_order_for_payment(
+                db,
+                payment_id=target_payment_id,
+                initiated_by=f"orchestrator:{ctx.ticket['ticket_number']}",
+                expected_customer_id=ctx.customer_id,
+                ticket_id=ctx.ticket.get("id"),
+                orchestrator_run_id=ctx.orchestrator_run_id,
+            )
+            if rec_res.get("ok") and rec_res.get("order"):
+                rec_ord = rec_res["order"]
+                rec_del = rec_res.get("delivery") or {}
+                resolution["plan"] = "order_recovered_auto"
+                resolution["policy_code"] = "POL-PAY-01"
+                resolution["recovered_order_id"] = rec_ord["id"]
+                resolution["recovered_order_number"] = rec_ord["order_number"]
+                resolution["recovered_tracking_number"] = rec_del.get("tracking_number")
+                refs = [
+                    r
+                    for r in (target_payment_ref, rec_ord.get("order_number"), rec_del.get("tracking_number"))
+                    if r
+                ]
+                return AgentStepResult(
+                    agent_name=self.agent_name,
+                    operation="recover_missing_order_idempotent",
+                    input_summary=f"Captured payment {target_payment_ref} -> {rec_ord['order_number']}",
+                    tool_invoked="reconciliation_service.recover_order_for_payment",
+                    retrieved_record_refs=refs,
+                    evidence=resolution,
+                    findings=(
+                        f"Safely recovered order {rec_ord['order_number']} from verified checkout snapshot "
+                        f"for payment {target_payment_ref}."
+                    ),
+                    decision="order_recovered_auto",
+                    action_attempted="recover_order_for_payment",
+                    action_result="order_confirmed",
+                    context_updates={"resolution_result": resolution},
+                )
 
         if eligible_for_refund and isinstance(amount, (int, float)) and target_payment_id:
             # Re-verify original payment row and policy alignment before any action

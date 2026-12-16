@@ -23,10 +23,12 @@ interface Props {
 }
 
 const INCIDENT_STATUSES: Incident["status"][] = [
-  "open",
-  "acknowledged",
-  "mitigated",
+  "detected",
+  "investigating",
+  "confirmed",
+  "mitigating",
   "resolved",
+  "closed",
   "dismissed",
 ];
 
@@ -337,6 +339,40 @@ export function IncidentsTab({
                   )}
                 </div>
               )}
+
+              {detail.incident.evidence_summary &&
+                (Array.isArray(detail.incident.evidence_summary.confirmed_facts) ||
+                  Array.isArray(detail.incident.evidence_summary.observed_correlations)) && (
+                  <div className="grid gap-2.5 sm:grid-cols-2 text-[11px]">
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                      <p className="font-bold uppercase text-emerald-900">Confirmed Facts</p>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-emerald-950">
+                        {((detail.incident.evidence_summary.confirmed_facts as string[]) || []).map(
+                          (f, idx) => (
+                            <li key={idx}>{f}</li>
+                          )
+                        )}
+                      </ul>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-[#F3F6FA] p-3">
+                      <p className="font-bold uppercase text-[#0B1733]">
+                        Observed Correlations &amp; Suspected Causes
+                      </p>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#334155]">
+                        {((detail.incident.evidence_summary.observed_correlations as string[]) || []).map(
+                          (c, idx) => (
+                            <li key={`obs-${idx}`}>{c}</li>
+                          )
+                        )}
+                        {((detail.incident.evidence_summary.suspected_root_causes as string[]) || []).map(
+                          (s, idx) => (
+                            <li key={`sus-${idx}`}>[Suspected] {s}</li>
+                          )
+                        )}
+                      </ul>
+                    </div>
+                  </div>
+                )}
 
               {detail.incident.investigation_status !== "false_positive" &&
                 detail.incident.status !== "dismissed" && (

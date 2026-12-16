@@ -49,6 +49,7 @@ class CheckoutRequest(BaseModel):
     payment_method: PaymentMethod = "mock_upi"
     demo_scenario: DemoScenario = "scenario_a"
     checkout_ref: str | None = Field(default=None, max_length=80)
+    payment_status_mode: Literal["default", "pending", "failed"] = "default"
 
 
 class OrderCancelRequest(BaseModel):

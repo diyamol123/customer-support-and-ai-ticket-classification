@@ -4,7 +4,9 @@ import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   Clock,
+  Copy,
   Cpu,
   History,
   Send,
@@ -43,6 +45,7 @@ export function TicketIntelligencePanels({
   const [replyDraft, setReplyDraft] = useState("");
   const [nextStatus, setNextStatus] = useState<string>("");
   const [sendingReply, setSendingReply] = useState(false);
+  const [copiedReply, setCopiedReply] = useState(false);
 
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [commPref, setCommPref] = useState("standard_concise");
@@ -57,6 +60,18 @@ export function TicketIntelligencePanels({
       setMemoryNotes(copilot.customer_memory.corrected_notes || "");
     }
   }, [ticket.id, copilot]);
+
+  async function handleCopyReply() {
+    if (!replyDraft.trim()) return;
+    try {
+      await navigator.clipboard.writeText(replyDraft);
+      setCopiedReply(true);
+      onNotify("Suggested customer reply copied to clipboard.");
+      setTimeout(() => setCopiedReply(false), 2000);
+    } catch {
+      onNotify("Clipboard copy failed in browser; copy manually from box.", true);
+    }
+  }
 
   async function handleSendReviewedReply() {
     if (!replyDraft.trim()) return;
@@ -115,6 +130,13 @@ export function TicketIntelligencePanels({
   const secondaryIssues = Array.isArray(clsMeta.secondary_issues)
     ? (clsMeta.secondary_issues as string[])
     : [];
+  const additionalDepartments = Array.isArray(clsMeta.additional_departments)
+    ? (clsMeta.additional_departments as string[])
+    : [];
+  const escalationRecommendation =
+    typeof clsMeta.escalation_recommendation === "string"
+      ? clsMeta.escalation_recommendation
+      : null;
   const needsLowConfReview = clsMeta.needs_low_confidence_review === true;
 
   const pred = copilot?.predictive_intelligence;
@@ -154,6 +176,27 @@ export function TicketIntelligencePanels({
                 +{lbl}
               </span>
             ))}
+            {additionalDepartments.map((dept) => (
+              <span
+                key={dept}
+                className="rounded-md bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-[#0B1733]"
+              >
+                Dept: {dept}
+              </span>
+            ))}
+            {escalationRecommendation && (
+              <span
+                className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                  escalationRecommendation === "required"
+                    ? "bg-rose-100 text-rose-800"
+                    : escalationRecommendation === "recommended"
+                    ? "bg-amber-100 text-amber-800"
+                    : "bg-slate-100 text-[#64748B]"
+                }`}
+              >
+                Esc: {escalationRecommendation}
+              </span>
+            )}
           </div>
 
           {pred && (
@@ -176,15 +219,28 @@ export function TicketIntelligencePanels({
                 <span className="rounded bg-white px-1.5 py-0.5 font-medium text-[#0B1733]">
                   Reopen Risk: {pred.reopen_risk}
                 </span>
+                {pred.resolution_complexity && (
+                  <span className="rounded bg-white px-1.5 py-0.5 font-medium text-[#0B1733]">
+                    Complexity: {pred.resolution_complexity}
+                  </span>
+                )}
                 {pred.repeat_complaint && (
                   <span className="rounded bg-fuchsia-100 px-1.5 py-0.5 font-semibold text-fuchsia-800">
                     Repeat Complaint
                   </span>
                 )}
               </div>
+              {pred.prediction_result && (
+                <p className="text-[#0B1733]">
+                  <span className="font-semibold">Prediction:</span> {pred.prediction_result}
+                </p>
+              )}
               <p className="text-[#0B1733]">
                 <span className="font-semibold">Recommended:</span> {pred.recommended_action}
               </p>
+              {pred.explanation && (
+                <p className="text-[10px] text-[#475569]">{pred.explanation}</p>
+              )}
               <p className="text-[10px] text-[#64748B]" title={pred.calibration_note}>
                 Drivers: {pred.risk_drivers.join(" · ")} ({pred.historical_outcome_sample_size} historical tickets · heuristic tier)
               </p>
@@ -258,6 +314,16 @@ export function TicketIntelligencePanels({
                   Recent: {mem.recent_tickets.map((rt) => `${rt.ticket_number} (${rt.status})`).join(", ")}
                 </p>
               )}
+              {mem.previously_attempted_resolutions &&
+                mem.previously_attempted_resolutions.length > 0 && (
+                  <p className="mt-0.5 text-[10px] text-[#64748B]">
+                    Prior Outcomes:{" "}
+                    {mem.previously_attempted_resolutions
+                      .slice(0, 3)
+                      .map((r) => `${r.ticket_number}: ${r.resolution_outcome}`)
+                      .join(" · ")}
+                  </p>
+                )}
               {memoryOpen && (
                 <div className="mt-2 space-y-1.5 rounded-lg border border-[#D8DEE8] bg-white p-2">
                   <select
@@ -336,7 +402,54 @@ export function TicketIntelligencePanels({
                 Evidence-Grounded Case Summary
               </p>
               <p className="mt-0.5 text-[#0B1733]">{copilot.case_summary}</p>
+              {copilot.customer_history_summary && (
+                <p className="mt-1 text-[11px] text-[#475569]">
+                  <span className="font-semibold text-[#0B1733]">Customer History:</span>{" "}
+                  {copilot.customer_history_summary}
+                </p>
+              )}
             </div>
+
+            {copilot.evidence_breakdown && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2 text-[10px]">
+                  <p className="font-bold uppercase text-emerald-900">Verified DB Facts</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-3.5 text-emerald-950">
+                    {copilot.evidence_breakdown.verified_database_facts.map((f, i) => (
+                      <li key={i}>{f}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-[10px]">
+                  <p className="font-bold uppercase text-[#0B1733]">Customer Statements</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-3.5 text-[#334155]">
+                    {copilot.evidence_breakdown.customer_statements.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-teal-200 bg-teal-50/70 p-2 text-[10px]">
+                  <p className="font-bold uppercase text-teal-900">AI Recommendations</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-3.5 text-teal-950">
+                    {copilot.evidence_breakdown.ai_recommendations.map((a, i) => (
+                      <li key={i}>{a}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2 text-[10px]">
+                  <p className="font-bold uppercase text-amber-900">Actions Requiring Approval</p>
+                  {copilot.evidence_breakdown.actions_requiring_approval.length === 0 ? (
+                    <p className="mt-1 text-amber-800">None flagged for this case.</p>
+                  ) : (
+                    <ul className="mt-1 list-disc space-y-0.5 pl-3.5 text-amber-950">
+                      {copilot.evidence_breakdown.actions_requiring_approval.map((a, i) => (
+                        <li key={i}>{a}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="grid gap-2.5 sm:grid-cols-2">
               <div className="rounded-lg bg-[#F3F6FA] p-2.5 text-[11px]">
@@ -375,6 +488,43 @@ export function TicketIntelligencePanels({
                 </ul>
               </div>
             </div>
+
+            {((copilot.previous_similar_incidents && copilot.previous_similar_incidents.length > 0) ||
+              (copilot.suggested_followup_questions &&
+                copilot.suggested_followup_questions.length > 0)) && (
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                {copilot.previous_similar_incidents &&
+                  copilot.previous_similar_incidents.length > 0 && (
+                    <div className="rounded-lg bg-[#F3F6FA] p-2.5 text-[11px]">
+                      <p className="font-bold uppercase tracking-wide text-[#64748B]">
+                        Previous Similar Incidents
+                      </p>
+                      <ul className="mt-1 space-y-1 text-[#0B1733]">
+                        {copilot.previous_similar_incidents.map((inc) => (
+                          <li key={inc.id} className="rounded bg-white px-2 py-1 text-[10px]">
+                            <span className="font-mono font-bold">{inc.incident_code}</span> ({inc.status}) —{" "}
+                            {inc.incident_type.replace(/_/g, " ")}
+                            {inc.verified_cause ? ` · ${inc.verified_cause}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                {copilot.suggested_followup_questions &&
+                  copilot.suggested_followup_questions.length > 0 && (
+                    <div className="rounded-lg bg-[#F3F6FA] p-2.5 text-[11px]">
+                      <p className="font-bold uppercase tracking-wide text-[#64748B]">
+                        Suggested Follow-Up Questions
+                      </p>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[#0B1733]">
+                        {copilot.suggested_followup_questions.map((q, idx) => (
+                          <li key={idx}>{q}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+              </div>
+            )}
 
             {/* Verified RAG Citations */}
             {rag && rag.citations.length > 0 && (
@@ -424,15 +574,30 @@ export function TicketIntelligencePanels({
                   <option value="escalated">Set Escalated</option>
                   <option value="resolved">Set Resolved</option>
                 </select>
-                <button
-                  type="button"
-                  disabled={sendingReply || !replyDraft.trim()}
-                  onClick={() => void handleSendReviewedReply()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1733] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#13254F] disabled:opacity-50"
-                >
-                  <Send className="h-3.5 w-3.5 text-[#14B8A6]" />
-                  {sendingReply ? "Sending..." : "Send Reviewed Reply to Customer"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!replyDraft.trim()}
+                    onClick={() => void handleCopyReply()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8DEE8] bg-white px-3 py-1.5 text-xs font-semibold text-[#0B1733] transition-colors hover:border-[#14B8A6] disabled:opacity-50"
+                  >
+                    {copiedReply ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5 text-[#14B8A6]" />
+                    )}
+                    {copiedReply ? "Copied" : "Copy Response"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sendingReply || !replyDraft.trim()}
+                    onClick={() => void handleSendReviewedReply()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1733] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#13254F] disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5 text-[#14B8A6]" />
+                    {sendingReply ? "Sending..." : "Send Reviewed Reply to Customer"}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

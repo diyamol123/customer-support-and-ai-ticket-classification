@@ -21,6 +21,13 @@ DEFAULT_SLA_POLICY_MINUTES: dict[str, int] = {
     "low": 1440,
 }
 
+DEFAULT_RESPONSE_SLA_MINUTES: dict[str, int] = {
+    "critical": 5,
+    "high": 15,
+    "medium": 60,
+    "low": 240,
+}
+
 _STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "what", "how", "can", "you",
     "your", "are", "from", "have", "has", "was", "were", "my", "order", "issue",
@@ -52,12 +59,44 @@ def _safe_select(
         return []
 
 
+def _safe_insert(db: SupabaseClient, table: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        rows = db.insert(table, payload)
+        return rows[0] if rows else None
+    except Exception:
+        return None
+
+
+def _safe_update(
+    db: SupabaseClient, table: str, filters: dict[str, str], payload: dict[str, Any]
+) -> dict[str, Any] | None:
+    try:
+        rows = db.update(table, filters=filters, payload=payload)
+        return rows[0] if rows else None
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------------------
-# Innovation 6 — Configurable SLA Targets & Deterministic Escalation
+# Innovation 6 / Module 6 — Configurable SLA Targets & Deterministic Escalation
 # ---------------------------------------------------------------------------
 
-def get_sla_policy_config(db: SupabaseClient) -> dict[str, int]:
-    """Load SLA target minutes per priority from system_config with safe defaults."""
+def get_sla_full_policy(db: SupabaseClient) -> dict[str, dict[str, int]]:
+    """Load both response and resolution SLA targets per priority (sla_policies -> system_config fallback)."""
+    resolution = dict(DEFAULT_SLA_POLICY_MINUTES)
+    response = dict(DEFAULT_RESPONSE_SLA_MINUTES)
+
+    sla_rows = _safe_select(db, "sla_policies", limit=10)
+    if sla_rows:
+        for r in sla_rows:
+            prio = str(r.get("priority") or "").lower()
+            if prio in resolution:
+                if isinstance(r.get("resolution_target_minutes"), int):
+                    resolution[prio] = max(5, r["resolution_target_minutes"])
+                if isinstance(r.get("response_target_minutes"), int):
+                    response[prio] = max(5, r["response_target_minutes"])
+        return {"resolution_minutes": resolution, "response_minutes": response}
+
     cfg_rows = _safe_select(
         db,
         "system_config",
@@ -67,26 +106,55 @@ def get_sla_policy_config(db: SupabaseClient) -> dict[str, int]:
     )
     if cfg_rows and isinstance(cfg_rows[0].get("value_json"), dict):
         raw = cfg_rows[0]["value_json"]
-        return {
-            prio: max(5, int(raw.get(prio, default_min)))
-            for prio, default_min in DEFAULT_SLA_POLICY_MINUTES.items()
-        }
-    return dict(DEFAULT_SLA_POLICY_MINUTES)
+        for prio in DEFAULT_SLA_POLICY_MINUTES:
+            if raw.get(prio) is not None:
+                resolution[prio] = max(5, int(raw[prio]))
+            resp_raw = raw.get(f"response_{prio}")
+            if isinstance(resp_raw, (int, float)):
+                response[prio] = max(5, int(resp_raw))
+    return {"resolution_minutes": resolution, "response_minutes": response}
+
+
+def get_sla_policy_config(db: SupabaseClient) -> dict[str, int]:
+    """Load resolution SLA target minutes per priority from sla_policies or system_config."""
+    return get_sla_full_policy(db)["resolution_minutes"]
 
 
 def update_sla_policy_config(
-    db: SupabaseClient, targets: dict[str, int], *, updated_by: str
+    db: SupabaseClient,
+    targets: dict[str, int],
+    *,
+    updated_by: str,
+    response_targets: dict[str, int] | None = None,
 ) -> dict[str, int]:
-    """Persist updated priority SLA targets (minutes) in system_config."""
-    current = get_sla_policy_config(db)
+    """Persist updated priority resolution + response SLA targets in sla_policies & system_config."""
+    full = get_sla_full_policy(db)
+    current = full["resolution_minutes"]
+    current_resp = full["response_minutes"]
+
     merged = {
         prio: max(5, min(10080, int(targets.get(prio, current[prio]))))
         for prio in DEFAULT_SLA_POLICY_MINUTES
     }
+    merged_resp = {
+        prio: max(
+            5,
+            min(
+                merged[prio],
+                int((response_targets or {}).get(prio, current_resp[prio])),
+            ),
+        )
+        for prio in DEFAULT_RESPONSE_SLA_MINUTES
+    }
+    config_blob = {
+        **merged,
+        **{f"response_{prio}": merged_resp[prio] for prio in DEFAULT_RESPONSE_SLA_MINUTES},
+    }
+    now_iso = datetime.now(timezone.utc).isoformat()
     payload = {
-        "value_json": merged,
+        "value_json": config_blob,
         "description": f"Configurable SLA targets (minutes) updated by {updated_by}.",
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": now_iso,
     }
     existing = _safe_select(
         db,
@@ -98,13 +166,24 @@ def update_sla_policy_config(
     if existing:
         db.update("system_config", {"key": "eq.sla_policy_config"}, payload)
     else:
-        db.insert(
-            "system_config",
-            {
-                "key": "sla_policy_config",
-                **payload,
-            },
+        db.insert("system_config", {"key": "sla_policy_config", **payload})
+
+    for prio in DEFAULT_SLA_POLICY_MINUTES:
+        existing_row = _safe_select(
+            db, "sla_policies", columns="priority", filters={"priority": f"eq.{prio}"}, limit=1
         )
+        row_data = {
+            "priority": prio,
+            "response_target_minutes": merged_resp[prio],
+            "resolution_target_minutes": merged[prio],
+            "updated_by": updated_by,
+            "updated_at": now_iso,
+        }
+        if existing_row:
+            _safe_update(db, "sla_policies", {"priority": f"eq.{prio}"}, row_data)
+        else:
+            _safe_insert(db, "sla_policies", row_data)
+
     return merged
 
 
@@ -114,20 +193,25 @@ def compute_ticket_sla_state(
     *,
     now: datetime | None = None,
     ai_escalation_recommended: bool = False,
+    response_targets: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """Compute deterministic live SLA countdown, breach warning, and escalation state."""
+    """Compute deterministic live response + resolution SLA countdown and escalation state."""
     current_time = now or datetime.now(timezone.utc)
     priority = str(ticket.get("priority") or "medium").lower()
     target_minutes = int(sla_targets.get(priority, sla_targets.get("medium", 240)))
+    resp_map = response_targets or DEFAULT_RESPONSE_SLA_MINUTES
+    response_target_minutes = int(resp_map.get(priority, resp_map.get("medium", 60)))
 
     created_at = _parse_iso_dt(ticket.get("created_at")) or current_time
     resolved_at = _parse_iso_dt(ticket.get("resolved_at"))
     deadline_dt = created_at + timedelta(minutes=target_minutes)
+    response_deadline_dt = created_at + timedelta(minutes=response_target_minutes)
 
     status_val = str(ticket.get("status") or "open")
     end_ref = resolved_at if (status_val in ("resolved", "closed") and resolved_at) else current_time
     elapsed_minutes = max(0.0, (end_ref - created_at).total_seconds() / 60.0)
     remaining_minutes = round(target_minutes - elapsed_minutes, 1)
+    response_remaining_minutes = round(response_target_minutes - elapsed_minutes, 1)
 
     existing_summary = ticket.get("ai_summary") if isinstance(ticket.get("ai_summary"), dict) else {}
     existing_sla = existing_summary.get("sla") if isinstance(existing_summary.get("sla"), dict) else {}
@@ -135,19 +219,29 @@ def compute_ticket_sla_state(
 
     if status_val in ("resolved", "closed"):
         sla_state = "met" if elapsed_minutes <= target_minutes else "breached_resolved"
+        response_sla_state = "met" if elapsed_minutes <= response_target_minutes else "breached_resolved"
         breach_warning = False
         deterministic_escalation = False
     elif remaining_minutes <= 0:
         sla_state = "breached"
+        response_sla_state = "breached"
         breach_warning = True
         deterministic_escalation = True
     elif remaining_minutes <= max(5.0, target_minutes * 0.25):
         sla_state = "at_risk"
+        response_sla_state = "breached" if response_remaining_minutes <= 0 else "on_track"
         breach_warning = True
         deterministic_escalation = False
     else:
         sla_state = "on_track"
-        breach_warning = False
+        response_sla_state = (
+            "breached"
+            if (status_val == "open" and response_remaining_minutes <= 0)
+            else "at_risk"
+            if (status_val == "open" and response_remaining_minutes <= max(2.0, response_target_minutes * 0.25))
+            else "on_track"
+        )
+        breach_warning = response_sla_state in ("at_risk", "breached")
         deterministic_escalation = False
 
     if status_val == "escalated" and not escalation_history:
@@ -162,6 +256,11 @@ def compute_ticket_sla_state(
     return {
         "priority": priority,
         "target_minutes": target_minutes,
+        "resolution_target_minutes": target_minutes,
+        "response_target_minutes": response_target_minutes,
+        "response_remaining_minutes": response_remaining_minutes,
+        "response_deadline_at": response_deadline_dt.isoformat(),
+        "response_sla_state": response_sla_state,
         "elapsed_minutes": round(elapsed_minutes, 1),
         "remaining_minutes": remaining_minutes,
         "deadline_at": deadline_dt.isoformat(),
@@ -175,7 +274,9 @@ def compute_ticket_sla_state(
 
 def get_sla_and_workload_summary(db: SupabaseClient) -> dict[str, Any]:
     """Compute live SLA status, breach alerts, and department workload distribution."""
-    sla_targets = get_sla_policy_config(db)
+    full_policy = get_sla_full_policy(db)
+    sla_targets = full_policy["resolution_minutes"]
+    resp_targets = full_policy["response_minutes"]
     tickets = _safe_select(db, "tickets", order="created_at.desc", limit=250)
 
     department_stats: dict[str, dict[str, Any]] = {}
@@ -188,7 +289,12 @@ def get_sla_and_workload_summary(db: SupabaseClient) -> dict[str, Any]:
         summary = t.get("ai_summary") if isinstance(t.get("ai_summary"), dict) else {}
         pred = summary.get("predictive_intelligence") if isinstance(summary.get("predictive_intelligence"), dict) else {}
         ai_rec = pred.get("escalation_risk") in ("high", "critical")
-        sla_info = compute_ticket_sla_state(t, sla_targets, ai_escalation_recommended=ai_rec)
+        sla_info = compute_ticket_sla_state(
+            t,
+            sla_targets,
+            ai_escalation_recommended=ai_rec,
+            response_targets=resp_targets,
+        )
 
         dept = str(t.get("department") or "customer_care")
         d_entry = department_stats.setdefault(
@@ -245,6 +351,7 @@ def get_sla_and_workload_summary(db: SupabaseClient) -> dict[str, Any]:
     )
     return {
         "sla_targets_minutes": sla_targets,
+        "response_targets_minutes": resp_targets,
         "summary": {
             "total_tickets": len(tickets),
             "active_tickets": active_count,
@@ -260,7 +367,9 @@ def run_deterministic_sla_escalation_sweep(
     db: SupabaseClient, *, triggered_by: str
 ) -> dict[str, Any]:
     """Enforce deterministic SLA breach escalations on active open/in_progress/awaiting_customer tickets."""
-    sla_targets = get_sla_policy_config(db)
+    full_policy = get_sla_full_policy(db)
+    sla_targets = full_policy["resolution_minutes"]
+    resp_targets = full_policy["response_minutes"]
     tickets = _safe_select(db, "tickets", order="created_at.asc", limit=250)
     escalated_tickets: list[dict[str, Any]] = []
     now = datetime.now(timezone.utc)
@@ -268,7 +377,7 @@ def run_deterministic_sla_escalation_sweep(
     for t in tickets:
         if t.get("status") not in ("open", "in_progress", "awaiting_customer"):
             continue
-        sla_info = compute_ticket_sla_state(t, sla_targets, now=now)
+        sla_info = compute_ticket_sla_state(t, sla_targets, now=now, response_targets=resp_targets)
         if not sla_info["deterministic_escalation_triggered"]:
             continue
 
@@ -303,6 +412,19 @@ def run_deterministic_sla_escalation_sweep(
                 "reason": reason,
             }
         )
+        _safe_insert(
+            db,
+            "sla_events",
+            {
+                "ticket_id": t["id"],
+                "event_type": "deterministic_escalation",
+                "priority": sla_info["priority"],
+                "elapsed_minutes": int(round(sla_info["elapsed_minutes"])),
+                "target_minutes": int(sla_info["target_minutes"]),
+                "triggered_by": triggered_by,
+                "notes": reason,
+            },
+        )
         try:
             flush_ai_events(
                 db,
@@ -334,7 +456,22 @@ def run_deterministic_sla_escalation_sweep(
 # ---------------------------------------------------------------------------
 
 def get_customer_memory_prefs(db: SupabaseClient, customer_id: str) -> dict[str, Any]:
-    """Read authorized customer memory preferences / admin corrections."""
+    """Read authorized customer memory preferences / admin corrections cleanly."""
+    ctx_rows = _safe_select(
+        db,
+        "customer_support_context",
+        filters={"customer_id": f"eq.{customer_id}"},
+        limit=1,
+    )
+    if ctx_rows:
+        r = ctx_rows[0]
+        return {
+            "communication_preference": r.get("communication_preference", "standard_concise"),
+            "retention_opt_out": bool(r.get("retention_opt_out", False)),
+            "corrected_notes": r.get("corrected_notes", ""),
+            "updated_at": r.get("updated_at"),
+        }
+
     rows = _safe_select(
         db,
         "system_config",
@@ -373,11 +510,12 @@ def update_customer_memory_prefs(
         "corrected_notes": current["corrected_notes"] if corrected_notes is None else corrected_notes.strip(),
         "retention_opt_out": current["retention_opt_out"] if retention_opt_out is None else bool(retention_opt_out),
     }
+    now_iso = datetime.now(timezone.utc).isoformat()
     key = f"customer_memory_prefs:{customer_id}"
     payload = {
         "value_json": next_val,
         "description": f"Scoped customer memory preferences corrected by {updated_by}",
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": now_iso,
     }
     existing = _safe_select(
         db, "system_config", columns="key", filters={"key": f"eq.{key}"}, limit=1
@@ -386,7 +524,21 @@ def update_customer_memory_prefs(
         db.update("system_config", {"key": f"eq.{key}"}, payload)
     else:
         db.insert("system_config", {"key": key, **payload})
-    return {**next_val, "updated_at": payload["updated_at"]}
+
+    ctx_existing = _safe_select(
+        db, "customer_support_context", columns="customer_id", filters={"customer_id": f"eq.{customer_id}"}, limit=1
+    )
+    ctx_payload = {
+        "customer_id": customer_id,
+        **next_val,
+        "updated_by": updated_by,
+        "updated_at": now_iso,
+    }
+    if ctx_existing:
+        _safe_update(db, "customer_support_context", {"customer_id": f"eq.{customer_id}"}, ctx_payload)
+    else:
+        _safe_insert(db, "customer_support_context", ctx_payload)
+    return {**next_val, "updated_at": now_iso}
 
 
 def build_customer_memory_context(
@@ -488,6 +640,16 @@ def build_customer_memory_context(
         }
         for r in refunds[:5]
     ]
+    previously_attempted_resolutions = [
+        {
+            "ticket_number": pt.get("ticket_number"),
+            "category": pt.get("category"),
+            "status": pt.get("status"),
+            "resolution_outcome": pt.get("customer_safe_status") or "Reviewed",
+            "created_at": pt.get("created_at"),
+        }
+        for pt in prior_tickets[:5]
+    ]
 
     return {
         "retention_opt_out": False,
@@ -497,6 +659,7 @@ def build_customer_memory_context(
         "repeat_issue_detected": repeat_issue_detected,
         "reopened_complaint_detected": reopened_detected,
         "previous_resolutions": previous_resolutions,
+        "previously_attempted_resolutions": previously_attempted_resolutions,
         "communication_preference": prefs["communication_preference"],
         "corrected_notes": prefs["corrected_notes"],
     }
@@ -537,6 +700,23 @@ def compute_predictive_intelligence(
     secondary_count = len(classification.get("secondary_issues") or [])
     repeat_complaint = bool(customer_memory.get("repeat_issue_detected"))
     reopened = bool(customer_memory.get("reopened_complaint_detected"))
+    customer_id = ticket.get("customer_id")
+    cust_payments = (
+        _safe_select(
+            db,
+            "payments",
+            columns="id,status,order_id",
+            filters={"customer_id": f"eq.{customer_id}"},
+            limit=25,
+        )
+        if customer_id
+        else []
+    )
+    orphan_or_failed = [
+        p
+        for p in cust_payments
+        if p.get("status") == "failed" or (p.get("status") == "succeeded" and not p.get("order_id"))
+    ]
 
     drivers: list[str] = []
     score = 0.15
@@ -565,17 +745,31 @@ def compute_predictive_intelligence(
     if sla_info.get("sla_state") in ("at_risk", "breached"):
         score += 0.20
         drivers.append(f"SLA state is {sla_info['sla_state']}")
+    if orphan_or_failed:
+        score += 0.12
+        drivers.append(f"{len(orphan_or_failed)} unlinked/failed payment incident(s) on account")
 
     risk_score = round(min(1.0, score), 2)
     if risk_score >= 0.75:
         escalation_risk = "critical"
+        prediction_result = "Critical escalation likelihood — immediate specialist triage advised"
         recommended_action = "Immediate human support specialist intervention"
     elif risk_score >= 0.50:
         escalation_risk = "elevated"
+        prediction_result = "Elevated attention required — monitor closely against SLA"
         recommended_action = "Human support review prioritized"
     else:
         escalation_risk = "low"
+        prediction_result = "Low escalation likelihood — routine policy resolution"
         recommended_action = "Automated policy resolution with independent validation"
+
+    resolution_complexity = (
+        "high"
+        if (secondary_count >= 2 or len(orphan_or_failed) >= 2 or reopened or confidence < 0.72)
+        else "medium"
+        if (secondary_count == 1 or repeat_complaint or priority in ("high", "critical"))
+        else "low"
+    )
 
     sla_breach_risk = (
         "high"
@@ -591,19 +785,27 @@ def compute_predictive_intelligence(
         if (confidence < 0.75 or secondary_count >= 2)
         else "low"
     )
+    used_drivers = drivers or ["Standard single-issue baseline"]
+    explanation = (
+        f"Heuristic risk tier '{escalation_risk}' ({resolution_complexity} complexity) derived from "
+        f"{', '.join(used_drivers[:3])} across {sample_size} historical tickets (uncalibrated score)."
+    )
 
     return {
+        "prediction_result": prediction_result,
         "escalation_risk": escalation_risk,
         "escalation_score": risk_score,
         "sla_breach_risk": sla_breach_risk,
         "reopen_risk": reopen_risk,
+        "resolution_complexity": resolution_complexity,
         "repeat_complaint": repeat_complaint,
         "recommended_action": recommended_action,
-        "risk_drivers": drivers or ["Standard single-issue baseline"],
+        "explanation": explanation,
+        "risk_drivers": used_drivers,
         "historical_outcome_sample_size": sample_size,
         "historical_escalation_rate_observed": historical_esc_rate,
         "probability_calibrated": False,
-        "model_type": "feature_risk_heuristic_v1",
+        "model_type": "feature_risk_heuristic_v2",
         "calibration_note": (
             "Heuristic risk tier derived from customer history and ticket signals — "
             "not an ML-calibrated probability."
@@ -743,6 +945,40 @@ def evaluate_ticket_fraud_signals(
             }
         )
 
+    # 6. Multiple refund records associated with one transaction & payment/refund velocity combinations
+    cust_refunds = _safe_select(
+        db,
+        "refunds",
+        columns="id,payment_id,amount,status,created_at",
+        filters={"customer_id": f"eq.{customer_id}"},
+        limit=50,
+    )
+    if target_payment_id:
+        refunds_on_pay = [r for r in cust_refunds if r.get("payment_id") == target_payment_id]
+        if len(refunds_on_pay) >= 2:
+            score += 35
+            indicators.append(
+                {
+                    "code": "multiple_refunds_same_payment",
+                    "severity": "high",
+                    "detail": (
+                        f"{len(refunds_on_pay)} refund records reference payment {target_payment_id}."
+                    ),
+                }
+            )
+    if len(customer_payments) >= 3 and len(cust_refunds) >= 2 and len(cancelled_orders) >= 2:
+        score += 20
+        indicators.append(
+            {
+                "code": "unusual_payment_refund_combination",
+                "severity": "medium",
+                "detail": (
+                    f"Account combines {len(customer_payments)} payments, {len(cust_refunds)} refunds, "
+                    f"and {len(cancelled_orders)} cancellations."
+                ),
+            }
+        )
+
     bounded_score = min(100, score)
     if bounded_score >= 55:
         risk_level = "high"
@@ -753,11 +989,19 @@ def evaluate_ticket_fraud_signals(
     else:
         risk_level = "none"
 
+    recommended_investigation = (
+        "Audit duplicate payment/UTR claims against gateway capture status before approving manual refunds; do not block valid orders without verification."
+        if indicators
+        else "No additional risk investigation needed."
+    )
+
     return {
         "risk_level": risk_level,
         "risk_score": bounded_score,
         "indicators": indicators,
         "requires_human_review": risk_level in ("medium", "high"),
+        "recommended_investigation": recommended_investigation,
+        "review_status": "pending_review" if indicators else "cleared",
         "auto_labeled_fraud": False,
         "review_notice": (
             "Neutral risk indicators for specialist review only — never automatically flags a customer as fraudulent."
@@ -765,8 +1009,102 @@ def evaluate_ticket_fraud_signals(
     }
 
 
+def update_fraud_signal_review(
+    db: SupabaseClient,
+    *,
+    ticket_id: str,
+    admin_id: str,
+    review_status: str,
+    review_notes: str = "",
+) -> dict[str, Any] | None:
+    """Persist human specialist review status for a flagged ticket risk signal."""
+    ticket = db.select_one("tickets", filters={"id": f"eq.{ticket_id}"})
+    if not ticket:
+        return None
+    summary = dict(ticket.get("ai_summary") or {}) if isinstance(ticket.get("ai_summary"), dict) else {}
+    fraud = dict(summary.get("fraud_signals") or {})
+    fraud["review_status"] = review_status
+    fraud["review_notes"] = review_notes.strip()
+    summary["fraud_signals"] = fraud
+    db.update("tickets", filters={"id": f"eq.{ticket_id}"}, payload={"ai_summary": summary})
+
+    _safe_update(
+        db,
+        "fraud_risk_signals",
+        filters={"ticket_id": f"eq.{ticket_id}"},
+        payload={
+            "review_status": review_status,
+            "reviewed_by_admin_id": admin_id,
+            "review_notes": review_notes.strip(),
+        },
+    )
+    return {"ticket_id": ticket_id, "review_status": review_status, "review_notes": review_notes.strip()}
+
+
+def persist_ticket_intelligence_tables(
+    db: SupabaseClient,
+    *,
+    ticket: dict[str, Any],
+    classification: dict[str, Any],
+    predictive: dict[str, Any],
+    fraud_signals: dict[str, Any],
+) -> None:
+    """Best-effort persistence into normalized prediction/label/fraud tables (falls back cleanly if unmigrated)."""
+    tid = ticket["id"]
+    cid = ticket["customer_id"]
+
+    pred_payload = {
+        "ticket_id": tid,
+        "customer_id": cid,
+        "prediction_result": predictive.get("prediction_result", "Evaluated"),
+        "escalation_risk": predictive.get("escalation_risk", "low"),
+        "escalation_score": predictive.get("escalation_score", 0.15),
+        "sla_breach_risk": predictive.get("sla_breach_risk", "low"),
+        "reopen_risk": predictive.get("reopen_risk", "low"),
+        "resolution_complexity": predictive.get("resolution_complexity", "low"),
+        "repeat_complaint": bool(predictive.get("repeat_complaint")),
+        "recommended_action": predictive.get("recommended_action", ""),
+        "explanation": predictive.get("explanation", ""),
+        "supporting_evidence": predictive.get("risk_drivers", []),
+        "probability_calibrated": False,
+        "model_type": predictive.get("model_type", "feature_risk_heuristic_v2"),
+    }
+    if not _safe_update(db, "ticket_predictions", {"ticket_id": f"eq.{tid}"}, pred_payload):
+        _safe_insert(db, "ticket_predictions", pred_payload)
+
+    for lbl in classification.get("all_labels") or []:
+        cat = str(lbl.get("label") or "")
+        role = str(lbl.get("role") or "secondary")
+        if cat:
+            _safe_insert(
+                db,
+                "ticket_issue_labels",
+                {
+                    "ticket_id": tid,
+                    "category": cat,
+                    "department": classification.get("department", "customer_care"),
+                    "label_role": role if role in ("primary", "secondary", "additional") else "secondary",
+                    "confidence": classification.get("confidence"),
+                    "cues": lbl.get("cues", []),
+                },
+            )
+
+    if fraud_signals.get("indicators"):
+        f_payload = {
+            "ticket_id": tid,
+            "customer_id": cid,
+            "risk_level": fraud_signals.get("risk_level", "low"),
+            "risk_score": int(fraud_signals.get("risk_score") or 0),
+            "indicators": fraud_signals.get("indicators", []),
+            "recommended_investigation": fraud_signals.get("recommended_investigation", ""),
+            "review_status": fraud_signals.get("review_status", "pending_review"),
+        }
+        if not _safe_update(db, "fraud_risk_signals", {"ticket_id": f"eq.{tid}"}, f_payload):
+            _safe_insert(db, "fraud_risk_signals", f_payload)
+
+
 def list_risk_signals_for_admin(db: SupabaseClient) -> list[dict[str, Any]]:
-    """Return tickets with medium/high risk indicators for internal admin review."""
+    """Return tickets with neutral risk indicators for internal specialist review."""
     tickets = _safe_select(db, "tickets", order="created_at.desc", limit=150)
     flagged: list[dict[str, Any]] = []
     for t in tickets:
@@ -783,6 +1121,8 @@ def list_risk_signals_for_admin(db: SupabaseClient) -> list[dict[str, Any]]:
                     "risk_level": fraud.get("risk_level", "low"),
                     "risk_score": fraud.get("risk_score", 0),
                     "requires_human_review": bool(fraud.get("requires_human_review")),
+                    "review_status": fraud.get("review_status", "pending_review"),
+                    "recommended_investigation": fraud.get("recommended_investigation", ""),
                     "indicators": fraud.get("indicators", []),
                     "created_at": t.get("created_at"),
                 }

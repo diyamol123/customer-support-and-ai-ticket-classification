@@ -43,6 +43,43 @@ def _severity_from_counts(customer_count: int, has_system_error: bool, is_confir
     return "warning" if is_confirmed else "info"
 
 
+def _enrich_correlation(
+    corr: dict[str, Any],
+    *,
+    incident_category: str,
+    confirmed_facts: list[str],
+    observed_correlations: list[str],
+    verified_cause: str | None,
+    all_incidents: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Attach Module 2 category, confidence, 4-way evidence distinction, and grouped incident IDs."""
+    is_confirmed = corr.get("certainty_type") == "confirmed_technical_cause"
+    src_cnt = len(corr.get("signal_sources") or [])
+    confidence_level = round(
+        min(0.97, (0.62 if is_confirmed else 0.38) + 0.08 * src_cnt), 2
+    )
+    related_ids = [
+        inc["id"]
+        for inc in all_incidents
+        if inc.get("id")
+        and inc.get("status") != "dismissed"
+        and (
+            inc.get("incident_type") == corr.get("signature")
+            or inc.get("incident_category") == incident_category
+        )
+    ]
+    return {
+        **corr,
+        "incident_category": incident_category,
+        "confidence_level": confidence_level,
+        "confirmed_facts": confirmed_facts,
+        "observed_correlations": observed_correlations,
+        "suspected_root_causes": [corr["possible_root_cause"]] if not verified_cause else [],
+        "verified_root_causes": [verified_cause] if verified_cause else [],
+        "related_incident_ids": related_ids,
+    }
+
+
 def analyze_cross_signal_incidents(db: SupabaseClient) -> dict[str, Any]:
     """Correlate operational records across 7 tables into Cross-Signal 2.0 findings."""
     tickets = _safe_select(db, "tickets", order="created_at.desc", limit=200)
@@ -475,10 +512,39 @@ def analyze_cross_signal_incidents(db: SupabaseClient) -> dict[str, Any]:
     confirmed_cnt = sum(1 for c in correlations if c["certainty_type"] == "confirmed_technical_cause")
     suspected_cnt = sum(1 for c in correlations if c["certainty_type"] == "suspected_correlation")
 
+    # Apply uniform Module 2 enrichment across every correlation finding
+    cat_map = {
+        "payment_captured_order_missing": "checkout_order_pipeline",
+        "duplicate_payment_detected": "payment_gateway",
+        "delivery_delayed": "logistics_delivery",
+        "payment_gateway_friction": "refund_payment_ops",
+    }
+    enriched: list[dict[str, Any]] = []
+    for c in correlations:
+        ev_lines = list(c.get("connecting_evidence") or [])
+        facts = [line for line in ev_lines if "ticket" not in line.lower()]
+        corrs = [line for line in ev_lines if "ticket" in line.lower()]
+        linked = next((inc for inc in incidents if inc.get("id") == c.get("linked_incident_id")), None)
+        verified_cause = (
+            str(linked.get("verified_cause"))
+            if linked and linked.get("investigation_status") in ("confirmed", "resolved") and linked.get("verified_cause")
+            else None
+        )
+        enriched.append(
+            _enrich_correlation(
+                c,
+                incident_category=cat_map.get(c["signature"], "operational_incident"),
+                confirmed_facts=facts,
+                observed_correlations=corrs or ev_lines,
+                verified_cause=verified_cause,
+                all_incidents=incidents,
+            )
+        )
+
     return {
-        "correlations": correlations,
+        "correlations": enriched,
         "summary": {
-            "total_correlations": len(correlations),
+            "total_correlations": len(enriched),
             "confirmed_technical_causes": confirmed_cnt,
             "suspected_correlations": suspected_cnt,
             "signals_evaluated": {
@@ -529,10 +595,24 @@ def promote_cross_signal_to_incident(
             "affected_customer_count": match["affected_customer_count"],
             "evidence_summary": {
                 "source": "cross_signal_2_0",
+                "incident_category": match.get("incident_category"),
+                "confidence_level": match.get("confidence_level"),
                 "certainty_type": match["certainty_type"],
+                "confirmed_facts": match.get("confirmed_facts", []),
+                "observed_correlations": match.get("observed_correlations", []),
+                "suspected_root_causes": match.get("suspected_root_causes", []),
+                "verified_root_causes": match.get("verified_root_causes", []),
                 "connecting_evidence": match["connecting_evidence"],
                 "related_transactions": match["related_transactions"],
                 "promoted_by": admin_email,
+                "status_history": [
+                    {
+                        "status": "open",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "by": admin_email,
+                        "note": "Promoted from Cross-Signal Intelligence 2.0",
+                    }
+                ],
             },
             "investigation_status": (
                 "confirmed"
@@ -545,6 +625,25 @@ def promote_cross_signal_to_incident(
         },
     )
     incident = inserted[0]
+    for kind, items in (
+        ("confirmed_fact", match.get("confirmed_facts") or []),
+        ("observed_correlation", match.get("observed_correlations") or []),
+        ("suspected_root_cause", match.get("suspected_root_causes") or []),
+    ):
+        for text_item in items:
+            try:
+                db.insert(
+                    "incident_evidence",
+                    {
+                        "incident_id": incident["id"],
+                        "evidence_kind": kind,
+                        "source_table": ",".join(match.get("signal_sources") or []),
+                        "summary": str(text_item),
+                        "recorded_by": admin_email,
+                    },
+                )
+            except Exception:
+                break
     try:
         flush_ai_events(
             db,

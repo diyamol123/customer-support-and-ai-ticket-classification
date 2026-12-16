@@ -408,6 +408,7 @@ def _create_mock_payment(
     demo_scenario: str,
     order_id: str | None = None,
     failure_reason: str | None = None,
+    payment_status: str = "succeeded",
 ) -> dict[str, Any]:
     rows = db.insert(
         "payments",
@@ -419,7 +420,7 @@ def _create_mock_payment(
             "amount": amount,
             "currency": "INR",
             "payment_method": payment_method,
-            "status": "succeeded",
+            "status": payment_status,
             "is_mock": True,
             "failure_reason": failure_reason,
             "demo_scenario": demo_scenario,
@@ -434,6 +435,8 @@ def execute_checkout(
     db: SupabaseClient, customer_id: str, req: CheckoutRequest
 ) -> dict[str, Any]:
     """Run cart validation, controlled mock payment, and deterministic demo scenario."""
+    from app.services.reconciliation_service import upsert_reconciliation_case_for_payment
+
     cart = get_and_validate_cart(db, customer_id)
     if not cart["valid"]:
         raise HTTPException(
@@ -456,6 +459,75 @@ def execute_checkout(
 
     scenario = req.demo_scenario
     amount = float(cart["total_amount"])
+    checkout_snapshot: dict[str, Any] = {
+        "customer_id": customer_id,
+        "checkout_ref": checkout_ref,
+        "shipping_address": req.shipping_address,
+        "payment_method": req.payment_method,
+        "total_amount": amount,
+        "currency": "INR",
+        "items": [
+            {
+                "product_id": i["product_id"],
+                "sku": i["sku"],
+                "name": i["name"],
+                "unit_price": i["unit_price"],
+                "quantity": i["quantity"],
+                "subtotal": i["subtotal"],
+            }
+            for i in cart["items"]
+        ],
+    }
+
+    if req.payment_status_mode in ("pending", "failed"):
+        p_stat = req.payment_status_mode
+        fail_msg = (
+            "Simulated payment awaiting gateway confirmation"
+            if p_stat == "pending"
+            else "Simulated payment declined by mock bank"
+        )
+        payment = _create_mock_payment(
+            db,
+            customer_id=customer_id,
+            checkout_ref=checkout_ref,
+            amount=amount,
+            payment_method=req.payment_method,
+            demo_scenario=scenario,
+            order_id=None,
+            failure_reason=fail_msg,
+            payment_status=p_stat,
+        )
+        _record_system_event(
+            db,
+            event_type="payment_pending" if p_stat == "pending" else "checkout_failed",
+            severity="warning" if p_stat == "pending" else "error",
+            customer_id=customer_id,
+            payment_id=payment["id"],
+            checkout_ref=checkout_ref,
+            payload={"amount": amount, "payment_ref": payment["payment_ref"], "status": p_stat},
+        )
+        upsert_reconciliation_case_for_payment(
+            db,
+            payment,
+            checkout_snapshot=checkout_snapshot,
+            reconciliation_status="human_review_required" if p_stat == "pending" else "recovery_failed",
+            failure_mode="payment_pending_unconfirmed" if p_stat == "pending" else "payment_failed_no_order",
+            verification_notes=fail_msg,
+            failure_reason=fail_msg,
+        )
+        return {
+            "outcome": "payment_pending" if p_stat == "pending" else "payment_failed",
+            "demo_scenario": scenario,
+            "checkout_ref": checkout_ref,
+            "payment_status": p_stat,
+            "order_created": False,
+            "message": fail_msg,
+            "is_mock": True,
+            "mock_notice": MOCK_PAYMENT_NOTICE,
+            "payments": [payment],
+            "order": None,
+            "refund": None,
+        }
 
     # Scenario B: Mock payment succeeds, but order creation fails (no order row created)
     if scenario == "scenario_b":
@@ -480,8 +552,18 @@ def execute_checkout(
                 "amount": amount,
                 "payment_ref": payment["payment_ref"],
                 "items": [{"sku": i["sku"], "qty": i["quantity"]} for i in cart["items"]],
+                "checkout_snapshot": checkout_snapshot,
                 "error": "ORDER_SERVICE_WRITE_TIMEOUT",
             },
+        )
+        upsert_reconciliation_case_for_payment(
+            db,
+            payment,
+            checkout_snapshot=checkout_snapshot,
+            reconciliation_status="recovery_pending",
+            failure_mode="payment_succeeded_order_creation_failed",
+            verification_notes="Captured payment missing order; verified checkout snapshot persisted for safe recovery.",
+            failure_reason="ORDER_SERVICE_WRITE_TIMEOUT",
         )
         db.delete("cart_items", filters={"customer_id": f"eq.{customer_id}"})
         return {

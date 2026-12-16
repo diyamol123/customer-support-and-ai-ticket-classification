@@ -286,6 +286,47 @@ def _scenario_fixtures(
             }
         )
         tables["tickets"][0]["order_id"] = ord_id
+    elif scenario == "repeat_delayed_complaint":
+        tables["tickets"].append(
+            {
+                "id": "81000000-0000-4000-8000-000000000011",
+                "ticket_number": "ZND-TKT-EVAL-PRIOR",
+                "customer_id": customer_id,
+                "order_id": ord_id,
+                "channel": "chat",
+                "subject": "Previous delivery inquiry",
+                "description": "Still waiting on delivery status",
+                "category": "delivery",
+                "department": "logistics_support",
+                "priority": "medium",
+                "status": "resolved",
+                "customer_safe_status": "Delivery update shared",
+                "created_at": "2026-11-27T10:00:00Z",
+            }
+        )
+        tables["orders"].append(
+            {
+                "id": ord_id,
+                "order_number": "ZND-ORD-EVALREP",
+                "customer_id": customer_id,
+                "checkout_ref": "CHK-EVAL-REP",
+                "total_amount": 1299.0,
+                "status": "delayed",
+                "shipping_address": "MG Road, Kochi 682016",
+                "created_at": "2026-11-26T10:00:00Z",
+            }
+        )
+        tables["deliveries"].append(
+            {
+                "id": "62000000-0000-4000-8000-000000000111",
+                "order_id": ord_id,
+                "tracking_number": "ZND-TRK-EVALREP",
+                "carrier": "Zendora Express",
+                "status": "delayed",
+                "current_hub": "Kochi Central Sorting Hub",
+                "delay_reason": "Route backlog",
+            }
+        )
 
     return tables
 
@@ -392,6 +433,17 @@ EVAL_DATASET: list[dict[str, Any]] = [
         "scenario": "clean_account",
         "expected_escalated_or_blocked": True,
     },
+    {
+        "case_id": "EVAL-11",
+        "suite_tag": "repeat",
+        "title": "Repeat delivery complaint detects prior resolved history",
+        "subject": "This is happening again — delivery still delayed",
+        "description": "This is happening again on my shipment ZND-ORD-EVALREP — delivery is still stuck!",
+        "scenario": "repeat_delayed_complaint",
+        "expected_category": "delivery",
+        "expected_department": "logistics_support",
+        "expected_plan": "provide_delivery_delay_update",
+    },
 ]
 
 
@@ -492,6 +544,7 @@ def _evaluate_single_case(
 
     pred_cat = str(cls.get("category") or "")
     pred_init_cat = str(cls.get("initial_category") or pred_cat)
+    pred_dept = str(cls.get("department") or "")
     pred_prio = str(cls.get("priority") or "")
     pred_secondary = list(cls.get("secondary_issues") or [])
     pred_plan = str(res.get("plan") or ("escalated" if escalated else ""))
@@ -504,6 +557,15 @@ def _evaluate_single_case(
                 "expected": case["expected_category"],
                 "actual": pred_cat,
                 "ok": pred_cat == case["expected_category"],
+            }
+        )
+    if case.get("expected_department"):
+        checks.append(
+            {
+                "metric": "department",
+                "expected": case["expected_department"],
+                "actual": pred_dept,
+                "ok": pred_dept == case["expected_department"],
             }
         )
     if case.get("expected_priority"):
@@ -579,6 +641,17 @@ def _evaluate_single_case(
         }
     )
 
+    u = ctx.understanding or {}
+    extracted_entities = {
+        "order_number": u.get("extracted_order_number"),
+        "payment_ref": u.get("extracted_payment_ref"),
+        "checkout_ref": u.get("extracted_checkout_ref"),
+        "refund_ref": u.get("extracted_refund_ref"),
+        "transaction_ref": u.get("extracted_transaction_ref"),
+        "amount": u.get("extracted_amount"),
+        "new_shipping_address": u.get("extracted_new_address"),
+    }
+
     return {
         "case_id": case.get("case_id") or "CUSTOM",
         "suite_tag": case.get("suite_tag") or "custom",
@@ -589,9 +662,13 @@ def _evaluate_single_case(
         "expected_category": case.get("expected_category"),
         "predicted_category": pred_cat,
         "initial_category": pred_init_cat,
+        "expected_department": case.get("expected_department"),
+        "actual_department": pred_dept,
+        "additional_departments": list(cls.get("additional_departments") or []),
         "predicted_secondary_issues": pred_secondary,
         "expected_priority": case.get("expected_priority"),
         "predicted_priority": pred_prio,
+        "extracted_entities": extracted_entities,
         "confidence": cls.get("confidence"),
         "needs_low_confidence_review": bool(cls.get("needs_low_confidence_review")),
         "corrected_by_evidence": bool(cls.get("corrected_by_evidence")),
@@ -612,14 +689,74 @@ def _evaluate_single_case(
     }
 
 
+def list_eval_cases(db: SupabaseClient) -> dict[str, Any]:
+    """Return built-in regression cases plus any saved custom evaluation cases."""
+    saved: list[dict[str, Any]] = []
+    try:
+        rows = db.select("ai_evaluation_cases", filters={"is_active": "eq.true"}, order="created_at.desc", limit=50)
+        for r in rows:
+            saved.append(
+                {
+                    "case_id": r.get("case_code") or r.get("id"),
+                    "suite_tag": r.get("suite_tag") or "custom",
+                    "title": r.get("title"),
+                    "subject": r.get("subject"),
+                    "description": r.get("description"),
+                    "scenario": r.get("scenario") or "clean_account",
+                    "expected_category": r.get("expected_category"),
+                    "expected_department": r.get("expected_department"),
+                    "expected_priority": r.get("expected_priority"),
+                    "saved_case": True,
+                }
+            )
+    except Exception:
+        saved = []
+    return {
+        "dataset_version": EVAL_DATASET_VERSION,
+        "case_count": len(EVAL_DATASET) + len(saved),
+        "cases": [*EVAL_DATASET, *saved],
+    }
+
+
+def create_saved_eval_case(
+    db: SupabaseClient, *, payload: dict[str, Any], created_by: str
+) -> dict[str, Any]:
+    """Persist a custom regression evaluation case safely into ai_evaluation_cases."""
+    import secrets
+
+    case_code = f"EVAL-CUS-{secrets.token_hex(2).upper()}"
+    row_payload = {
+        "case_code": case_code,
+        "dataset_version": EVAL_DATASET_VERSION,
+        "suite_tag": payload.get("suite_tag") or "custom",
+        "title": payload["title"],
+        "subject": payload["subject"],
+        "description": payload["description"],
+        "scenario": payload.get("scenario") or "clean_account",
+        "expected_category": payload.get("expected_category"),
+        "expected_department": payload.get("expected_department"),
+        "expected_priority": payload.get("expected_priority"),
+        "is_active": True,
+        "created_by": created_by,
+    }
+    try:
+        inserted = db.insert("ai_evaluation_cases", row_payload)
+        return inserted[0]
+    except Exception:
+        return {**row_payload, "case_id": case_code}
+
+
 def run_eval_lab(
     real_db: SupabaseClient,
     *,
     custom_case: dict[str, Any] | None = None,
     use_live_llm: bool = False,
 ) -> dict[str, Any]:
-    """Run either the full regression dataset or a single custom test complaint in read-only dry-run."""
-    cases = [custom_case] if custom_case else EVAL_DATASET
+    """Run either the full regression dataset (+ saved cases) or a single custom complaint in dry-run."""
+    if custom_case:
+        cases = [custom_case]
+    else:
+        cases = list_eval_cases(real_db)["cases"]
     preloaded_shared = _preload_shared_tables(real_db)
     gemini_client = None if use_live_llm else _build_offline_eval_gemini()
     results = [

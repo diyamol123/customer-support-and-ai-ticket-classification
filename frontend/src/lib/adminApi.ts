@@ -1,9 +1,11 @@
 import type {
   AdminAuthResponse,
+  AdminKnowledgeQueryResponse,
   AdminOrderSummary,
   AdminOverviewResponse,
   AdminTicket,
   AdminTicketMessage,
+  AdminTicketPredictionsResponse,
   AdminUser,
   AIActivityEvent,
   ApprovalDecisionResponse,
@@ -11,12 +13,16 @@ import type {
   ClusterGroupResolveResponse,
   ClusterRunResponse,
   CrossSignalResponse,
+  CustomerIntelligenceDetailResponse,
+  CustomerIntelligenceDirectoryResponse,
   EvalLabRunResponse,
   HumanApprovalRequest,
   Incident,
   IncidentDetailResponse,
   OrderRecoveryResponse,
   PolicySimulationResponse,
+  ReconciliationDetailResponse,
+  ReconciliationListResponse,
   Refund,
   RiskSignalTicket,
   SemanticCluster,
@@ -377,7 +383,16 @@ export async function fetchSlaSummary(token: string): Promise<SlaSummaryResponse
 
 export async function updateSlaConfig(
   token: string,
-  targets: { critical: number; high: number; medium: number; low: number }
+  targets: {
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    response_critical?: number;
+    response_high?: number;
+    response_medium?: number;
+    response_low?: number;
+  }
 ): Promise<{ sla_targets_minutes: SlaSummaryResponse["sla_targets_minutes"] }> {
   return adminRequest("/api/admin/sla/config", {
     method: "PATCH",
@@ -401,6 +416,19 @@ export async function fetchRiskSignals(
   return adminRequest("/api/admin/risk-signals", { token });
 }
 
+export async function reviewFraudRiskSignal(
+  token: string,
+  ticketId: string,
+  reviewStatus: "pending_review" | "cleared" | "escalated",
+  reviewNotes = ""
+): Promise<{ ticket_id: string; review_status: string; review_notes: string }> {
+  return adminRequest(`/api/admin/risk-signals/${ticketId}/review`, {
+    method: "PATCH",
+    token,
+    body: { review_status: reviewStatus, review_notes: reviewNotes },
+  });
+}
+
 export async function runAdminEvalLab(
   token: string,
   customCase?: {
@@ -408,7 +436,9 @@ export async function runAdminEvalLab(
     description: string;
     scenario?: string;
     expected_category?: string | null;
+    expected_department?: string | null;
     expected_priority?: string | null;
+    use_live_llm?: boolean;
   }
 ): Promise<EvalLabRunResponse> {
   return adminRequest<EvalLabRunResponse>("/api/admin/eval-lab/run", {
@@ -416,4 +446,123 @@ export async function runAdminEvalLab(
     token,
     body: customCase || {},
   });
+}
+
+export async function saveAdminEvalCase(
+  token: string,
+  payload: {
+    title: string;
+    subject: string;
+    description: string;
+    scenario?: string;
+    expected_category?: string | null;
+    expected_department?: string | null;
+    expected_priority?: string | null;
+  }
+): Promise<{ case: Record<string, unknown> }> {
+  return adminRequest("/api/admin/eval-lab/cases", {
+    method: "POST",
+    token,
+    body: payload,
+  });
+}
+
+export async function fetchReconciliationCases(
+  token: string,
+  statusFilter?: string
+): Promise<ReconciliationListResponse> {
+  const qs = statusFilter && statusFilter !== "all" ? `?status=${encodeURIComponent(statusFilter)}` : "";
+  return adminRequest<ReconciliationListResponse>(`/api/admin/reconciliation${qs}`, {
+    token,
+  });
+}
+
+export async function runReconciliationScan(
+  token: string
+): Promise<ReconciliationListResponse> {
+  return adminRequest<ReconciliationListResponse>("/api/admin/reconciliation/scan", {
+    method: "POST",
+    token,
+  });
+}
+
+export async function fetchReconciliationDetail(
+  token: string,
+  paymentId: string
+): Promise<ReconciliationDetailResponse> {
+  return adminRequest<ReconciliationDetailResponse>(`/api/admin/reconciliation/${paymentId}`, {
+    token,
+  });
+}
+
+export async function triggerPaymentOrderRecovery(
+  token: string,
+  paymentId: string
+): Promise<{
+  ok: boolean;
+  idempotent_hit?: boolean;
+  reconciliation_status: string;
+  order?: { order_number: string };
+  reason?: string;
+}> {
+  return adminRequest(`/api/admin/reconciliation/${paymentId}/recover`, {
+    method: "POST",
+    token,
+  });
+}
+
+export async function triggerReconciliationRefundFallback(
+  token: string,
+  paymentId: string,
+  reason = ""
+): Promise<{
+  ok: boolean;
+  reconciliation_status: string;
+  refund?: { refund_ref: string; status: string };
+  reason?: string;
+}> {
+  return adminRequest(`/api/admin/reconciliation/${paymentId}/refund-fallback`, {
+    method: "POST",
+    token,
+    body: { reason },
+  });
+}
+
+export async function queryAdminKnowledge(
+  token: string,
+  query: string,
+  includeInternal = true
+): Promise<AdminKnowledgeQueryResponse> {
+  return adminRequest<AdminKnowledgeQueryResponse>("/api/admin/knowledge/query", {
+    method: "POST",
+    token,
+    body: { query, include_internal: includeInternal },
+  });
+}
+
+export async function fetchTicketPredictionsList(
+  token: string
+): Promise<AdminTicketPredictionsResponse> {
+  return adminRequest<AdminTicketPredictionsResponse>("/api/ticket-predictions", {
+    token,
+  });
+}
+
+export async function fetchCustomerIntelligenceDirectory(
+  token: string
+): Promise<CustomerIntelligenceDirectoryResponse> {
+  return adminRequest<CustomerIntelligenceDirectoryResponse>(
+    "/api/customer-intelligence",
+    { token }
+  );
+}
+
+export async function fetchCustomerIntelligenceDetail(
+  token: string,
+  customerId: string
+): Promise<CustomerIntelligenceDetailResponse> {
+  return adminRequest<CustomerIntelligenceDetailResponse>(
+    `/api/customer-intelligence/${customerId}`,
+    { token }
+  );
 }

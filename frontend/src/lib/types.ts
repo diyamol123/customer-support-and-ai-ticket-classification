@@ -197,6 +197,13 @@ export interface AdminTicketMessage extends TicketMessage {
   is_customer_visible?: boolean;
 }
 
+export interface SupportGuidance {
+  handling_complexity: string;
+  attention_tier: string;
+  handling_window: string;
+  guidance_note: string;
+}
+
 export interface HelpdeskTicket {
   id: string;
   ticket_number: string;
@@ -208,6 +215,7 @@ export interface HelpdeskTicket {
   status: string;
   customer_safe_status: string;
   customer_safe_reply: string | null;
+  support_guidance?: SupportGuidance;
   created_at: string;
   updated_at: string;
   resolved_at: string | null;
@@ -379,7 +387,17 @@ export interface Incident {
   investigation_status: string;
   verified_cause: string | null;
   recommended_action: string | null;
-  status: "open" | "acknowledged" | "mitigated" | "resolved" | "dismissed";
+  status:
+    | "detected"
+    | "investigating"
+    | "confirmed"
+    | "mitigating"
+    | "resolved"
+    | "closed"
+    | "open"
+    | "acknowledged"
+    | "mitigated"
+    | "dismissed";
   cluster_id: string | null;
   detected_at: string;
   resolved_at: string | null;
@@ -552,12 +570,15 @@ export interface PolicySimulationResponse {
 }
 
 export interface PredictiveIntelligence {
+  prediction_result?: string;
   escalation_risk: "low" | "elevated" | "high" | "critical";
   escalation_score: number;
   sla_breach_risk: "low" | "elevated" | "high";
   reopen_risk: "low" | "elevated" | "high";
+  resolution_complexity?: "low" | "medium" | "high";
   repeat_complaint: boolean;
   recommended_action: string;
+  explanation?: string;
   risk_drivers: string[];
   historical_outcome_sample_size: number;
   historical_escalation_rate_observed: number | null;
@@ -569,6 +590,11 @@ export interface PredictiveIntelligence {
 export interface TicketSlaState {
   priority: string;
   target_minutes: number;
+  resolution_target_minutes?: number;
+  response_target_minutes?: number;
+  response_remaining_minutes?: number;
+  response_deadline_at?: string;
+  response_sla_state?: string;
   elapsed_minutes: number;
   remaining_minutes: number;
   deadline_at: string;
@@ -604,6 +630,13 @@ export interface CustomerMemoryContext {
     refund_type: string;
     created_at: string;
   }[];
+  previously_attempted_resolutions?: {
+    ticket_number: string;
+    category: string | null;
+    status: string;
+    resolution_outcome: string;
+    created_at: string;
+  }[];
   communication_preference: string;
   corrected_notes: string;
 }
@@ -619,6 +652,8 @@ export interface FraudSignalsSummary {
   risk_score: number;
   indicators: FraudIndicator[];
   requires_human_review: boolean;
+  recommended_investigation?: string;
+  review_status?: "pending_review" | "cleared" | "escalated";
   auto_labeled_fraud: boolean;
   review_notice: string;
 }
@@ -628,6 +663,7 @@ export interface RagCitation {
   source_title: string;
   section: string;
   last_updated: string;
+  version?: string;
   relevance_score: number;
   source_type: string;
   snippet: string;
@@ -644,6 +680,7 @@ export interface TicketCopilotBrief {
   ticket_id: string;
   ticket_number: string;
   case_summary: string;
+  customer_history_summary?: string;
   verified_evidence: {
     confirmed_issue: string;
     payment_ref: string | null;
@@ -658,6 +695,21 @@ export interface TicketCopilotBrief {
     conflicts_detected: boolean;
     policy_codes: string[];
   };
+  evidence_breakdown?: {
+    verified_database_facts: string[];
+    customer_statements: string[];
+    ai_recommendations: string[];
+    actions_requiring_approval: string[];
+  };
+  previous_similar_incidents?: {
+    id: string;
+    incident_code: string;
+    incident_type: string;
+    severity: string;
+    status: string;
+    verified_cause: string | null;
+  }[];
+  suggested_followup_questions?: string[];
   suggested_next_steps: string[];
   suggested_customer_reply: string;
   requires_agent_review: boolean;
@@ -674,8 +726,15 @@ export interface CrossSignalCorrelation {
   correlation_id: string;
   signature: string;
   title: string;
+  incident_category?: string;
+  confidence_level?: number;
   certainty_type: "confirmed_technical_cause" | "suspected_correlation";
   certainty_label: string;
+  confirmed_facts?: string[];
+  observed_correlations?: string[];
+  suspected_root_causes?: string[];
+  verified_root_causes?: string[];
+  related_incident_ids?: string[];
   severity: string;
   signal_sources: string[];
   affected_customer_count: number;
@@ -713,6 +772,12 @@ export interface SlaSummaryResponse {
     medium: number;
     low: number;
   };
+  response_targets_minutes?: {
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+  };
   summary: {
     total_tickets: number;
     active_tickets: number;
@@ -745,6 +810,8 @@ export interface RiskSignalTicket {
   risk_level: string;
   risk_score: number;
   requires_human_review: boolean;
+  review_status?: "pending_review" | "cleared" | "escalated";
+  recommended_investigation?: string;
   indicators: FraudIndicator[];
   created_at: string;
 }
@@ -759,9 +826,13 @@ export interface EvalCaseResult {
   expected_category: string | null;
   predicted_category: string;
   initial_category: string;
+  expected_department?: string | null;
+  actual_department?: string;
+  additional_departments?: string[];
   predicted_secondary_issues: string[];
   expected_priority: string | null;
   predicted_priority: string;
+  extracted_entities?: Record<string, unknown>;
   confidence: number | null;
   needs_low_confidence_review: boolean;
   corrected_by_evidence: boolean;
@@ -801,4 +872,136 @@ export interface EvalLabRunResponse {
   failed_count: number;
   pass_rate_pct: number;
   results: EvalCaseResult[];
+}
+
+export interface ReconciliationAttempt {
+  id: string;
+  payment_id: string;
+  order_id: string | null;
+  attempt_number: number;
+  initiated_by: string;
+  outcome: string;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface ReconciliationCase {
+  payment_id: string;
+  payment_ref: string;
+  customer_id: string;
+  customer_name?: string;
+  customer_email?: string;
+  checkout_ref: string;
+  amount: number;
+  payment_status: string;
+  order_id: string | null;
+  order_number: string | null;
+  refund_id: string | null;
+  refund_ref: string | null;
+  refund_status: string | null;
+  failure_mode: string;
+  reconciliation_status:
+    | "payment_verified"
+    | "order_missing"
+    | "recovery_pending"
+    | "recovery_in_progress"
+    | "order_recovered"
+    | "recovery_failed"
+    | "refund_pending"
+    | "human_review_required";
+  eligible_for_recovery: boolean;
+  checkout_snapshot: Record<string, unknown>;
+  failure_reason: string | null;
+  verification_notes: string | null;
+  case_code: string;
+  case_id: string | null;
+  recovered_at: string | null;
+  created_at: string | null;
+  recovery_attempts?: ReconciliationAttempt[];
+}
+
+export interface ReconciliationListResponse {
+  cases: ReconciliationCase[];
+  summary: {
+    total_payments_scanned: number;
+    unmatched_succeeded_payments: number;
+    orders_recovered: number;
+    recovery_failures: number;
+    pending_reconciliation: number;
+    refund_fallback_cases: number;
+    human_review_required: number;
+  };
+}
+
+export interface ReconciliationDetailResponse {
+  case: ReconciliationCase;
+  payment: Payment | null;
+  order: Order | null;
+  system_events: Record<string, unknown>[];
+  recovery_attempts: ReconciliationAttempt[];
+  linked_tickets: {
+    id: string;
+    ticket_number: string;
+    subject: string;
+    status: string;
+    created_at: string;
+  }[];
+}
+
+export interface AdminKnowledgeQueryResponse extends RagResult {
+  query: string;
+  passages_scanned: number;
+}
+
+export interface CustomerPrivacyPreferences {
+  communication_preference: "standard_concise" | "detailed_updates" | "priority_callback";
+  retention_opt_out: boolean;
+  updated_at: string | null;
+}
+
+export interface AdminTicketPredictionRow {
+  ticket_id: string;
+  ticket_number: string;
+  customer_id?: string | null;
+  subject?: string | null;
+  category: string | null;
+  department: string | null;
+  priority: string | null;
+  frustration_score?: number | null;
+  status: string;
+  created_at?: string | null;
+  prediction: PredictiveIntelligence;
+}
+
+export interface AdminTicketPredictionsResponse {
+  predictions: AdminTicketPredictionRow[];
+  count: number;
+  requested_by: string;
+}
+
+export interface CustomerIntelligenceDirectoryItem {
+  id: string;
+  full_name: string;
+  email: string;
+  ticket_count: number;
+  order_count: number;
+  refund_count: number;
+  repeat_signal: boolean;
+  created_at?: string | null;
+}
+
+export interface CustomerIntelligenceDirectoryResponse {
+  customers: CustomerIntelligenceDirectoryItem[];
+  count: number;
+  requested_by: string;
+}
+
+export interface CustomerIntelligenceDetailResponse {
+  customer: {
+    id: string;
+    full_name: string;
+    email: string;
+  };
+  memory_context: CustomerMemoryContext;
+  requested_by: string;
 }

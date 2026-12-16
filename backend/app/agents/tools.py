@@ -232,6 +232,15 @@ def tool_investigate_payments(
                     _add(orphans[:3])
                 elif any(w in claim_text for w in ("refund", "charged twice", "duplicate")):
                     _add(all_cust_payments[:2])
+                else:
+                    unlinked_other = [
+                        p
+                        for p in all_cust_payments
+                        if p.get("status") in ("initiated", "pending", "failed")
+                        and p.get("order_id") is None
+                    ]
+                    if unlinked_other:
+                        _add(unlinked_other[:1])
 
     # Check duplicate payments sharing the same checkout_ref
     duplicate_siblings: list[dict[str, Any]] = []

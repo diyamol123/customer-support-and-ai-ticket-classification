@@ -92,6 +92,38 @@ def sanitize_ticket_for_customer(
         if m.get("attachments"):
             all_attachments.extend(m["attachments"])
 
+    summary_obj = ticket.get("ai_summary") if isinstance(ticket.get("ai_summary"), dict) else {}
+    pred_obj = (
+        summary_obj.get("predictive_intelligence")
+        if isinstance(summary_obj.get("predictive_intelligence"), dict)
+        else {}
+    )
+    sla_obj = summary_obj.get("sla") if isinstance(summary_obj.get("sla"), dict) else {}
+    complexity = str(pred_obj.get("resolution_complexity") or "standard")
+    if complexity not in ("low", "medium", "high"):
+        complexity = "medium" if ticket.get("priority") in ("high", "critical") else "low"
+
+    attention_tier = (
+        "Priority Specialist Review"
+        if ticket.get("status") in ("escalated", "pending_approval") or complexity == "high"
+        else "Active Verification"
+        if complexity == "medium"
+        else "Standard Queue"
+    )
+    guidance_note = (
+        "Your request is under priority specialist review against your verified account records."
+        if attention_tier == "Priority Specialist Review"
+        else "Your request is resolved or verified using your order and payment records."
+        if ticket.get("status") in ("resolved", "closed")
+        else "We are verifying your request using your live order and payment records."
+    )
+    target_min = sla_obj.get("target_minutes")
+    window_note = (
+        f"Typical handling target: within {target_min} minutes"
+        if isinstance(target_min, (int, float))
+        else "Handled promptly based on priority"
+    )
+
     result: dict[str, Any] = {
         "id": ticket["id"],
         "ticket_number": ticket["ticket_number"],
@@ -105,6 +137,12 @@ def sanitize_ticket_for_customer(
             "customer_safe_status", CUSTOMER_SAFE_RECEIVED_STATUS
         ),
         "customer_safe_reply": ticket.get("customer_safe_reply"),
+        "support_guidance": {
+            "handling_complexity": complexity,
+            "attention_tier": attention_tier,
+            "handling_window": window_note,
+            "guidance_note": guidance_note,
+        },
         "created_at": ticket["created_at"],
         "updated_at": ticket.get("updated_at") or ticket["created_at"],
         "resolved_at": ticket.get("resolved_at"),
@@ -582,3 +620,40 @@ def add_customer_ticket_message(
             pass
 
     return get_customer_ticket(db, customer_id, ticket_id)
+
+
+def get_customer_privacy_preferences(db: SupabaseClient, customer_id: str) -> dict[str, Any]:
+    """Return strictly customer-scoped communication & memory retention settings."""
+    from app.services.intelligence_service import get_customer_memory_prefs
+
+    prefs = get_customer_memory_prefs(db, customer_id)
+    return {
+        "communication_preference": prefs["communication_preference"],
+        "retention_opt_out": prefs["retention_opt_out"],
+        "updated_at": prefs.get("updated_at"),
+    }
+
+
+def update_customer_privacy_preferences(
+    db: SupabaseClient,
+    *,
+    customer_id: str,
+    customer_email: str,
+    communication_preference: str | None = None,
+    retention_opt_out: bool | None = None,
+) -> dict[str, Any]:
+    """Allow authenticated customers to manage their own memory retention & communication preference."""
+    from app.services.intelligence_service import update_customer_memory_prefs
+
+    updated = update_customer_memory_prefs(
+        db,
+        customer_id,
+        communication_preference=communication_preference,
+        retention_opt_out=retention_opt_out,
+        updated_by=f"customer:{customer_email}",
+    )
+    return {
+        "communication_preference": updated["communication_preference"],
+        "retention_opt_out": updated["retention_opt_out"],
+        "updated_at": updated.get("updated_at"),
+    }

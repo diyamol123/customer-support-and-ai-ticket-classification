@@ -602,8 +602,8 @@ def test_cross_signal_sla_fraud_signals_and_eval_lab_dry_run() -> None:
         assert eval_res.status_code == 200
         eval_body = eval_res.json()
         assert eval_body["read_only_dry_run"] is True
-        assert eval_body["total_cases"] == 10
-        assert eval_body["passed_count"] == 10, f"Failed eval cases: {[r for r in eval_body['results'] if not r['passed']]}"
+        assert eval_body["total_cases"] >= 10
+        assert eval_body["passed_count"] == eval_body["total_cases"], f"Failed eval cases: {[r for r in eval_body['results'] if not r['passed']]}"
 
         # Confirm Eval Lab caused zero mutations to tickets, refunds, or approvals
         assert len(store.tables["tickets"]) == tickets_before

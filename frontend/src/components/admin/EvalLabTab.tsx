@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useState } from "react";
-import { CheckCircle2, FlaskConical, Play, XCircle } from "lucide-react";
-import { runAdminEvalLab } from "@/lib/adminApi";
+import { CheckCircle2, FlaskConical, Play, Plus, XCircle } from "lucide-react";
+import { runAdminEvalLab, saveAdminEvalCase } from "@/lib/adminApi";
 import type { EvalCaseResult, EvalLabRunResponse } from "@/lib/types";
 import { AdminBadge, AgentNameBadge } from "./AdminBadges";
 
@@ -23,6 +23,8 @@ export function EvalLabTab({ token, onNotify, onAuthError }: Props) {
   );
   const [scenario, setScenario] = useState("missing_order_450");
   const [expectedCat, setExpectedCat] = useState("order_creation");
+  const [expectedDept, setExpectedDept] = useState("");
+  const [savingCase, setSavingCase] = useState(false);
   const [runningCustom, setRunningCustom] = useState(false);
   const [customResult, setCustomResult] = useState<EvalCaseResult | null>(null);
 
@@ -53,6 +55,7 @@ export function EvalLabTab({ token, onNotify, onAuthError }: Props) {
         description: description.trim(),
         scenario,
         expected_category: expectedCat || null,
+        expected_department: expectedDept || null,
       });
       const r = res.results[0] || null;
       setCustomResult(r);
@@ -63,6 +66,27 @@ export function EvalLabTab({ token, onNotify, onAuthError }: Props) {
       onNotify(err instanceof Error ? err.message : "Custom evaluation failed", true);
     } finally {
       setRunningCustom(false);
+    }
+  }
+
+  async function handleSaveCustomCase() {
+    if (!description.trim()) return;
+    setSavingCase(true);
+    try {
+      await saveAdminEvalCase(token, {
+        title: subject.trim() || "Saved Custom Case",
+        subject: subject.trim() || "Custom Case",
+        description: description.trim(),
+        scenario,
+        expected_category: expectedCat || null,
+        expected_department: expectedDept || null,
+      });
+      onNotify("Custom evaluation case saved to dataset for reproducible regression runs.");
+    } catch (err) {
+      onAuthError(err);
+      onNotify(err instanceof Error ? err.message : "Failed to save case", true);
+    } finally {
+      setSavingCase(false);
     }
   }
 
@@ -85,7 +109,7 @@ export function EvalLabTab({ token, onNotify, onAuthError }: Props) {
           className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1733] px-4 py-2 text-xs font-semibold text-white hover:bg-[#13254F] disabled:opacity-50"
         >
           <Play className="h-3.5 w-3.5 text-[#14B8A6]" />
-          {runningSuite ? "Running 10 Regression Cases..." : "Run Regression Suite"}
+          {runningSuite ? "Running Regression Suite..." : "Run Regression Suite"}
         </button>
       </div>
 
@@ -97,7 +121,7 @@ export function EvalLabTab({ token, onNotify, onAuthError }: Props) {
         <p className="text-xs font-bold uppercase tracking-wide text-[#0B1733]">
           Ad-Hoc Complaint Sandbox (Read-Only Dry Run)
         </p>
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-4">
           <input
             type="text"
             value={subject}
@@ -131,6 +155,18 @@ export function EvalLabTab({ token, onNotify, onAuthError }: Props) {
             <option value="general_inquiry">general_inquiry</option>
             <option value="technical">technical</option>
           </select>
+          <select
+            value={expectedDept}
+            onChange={(e) => setExpectedDept(e.target.value)}
+            className="rounded-lg border border-[#D8DEE8] px-3 py-1.5 text-xs"
+          >
+            <option value="">Expected Dept (Optional)</option>
+            <option value="payments_ops">payments_ops</option>
+            <option value="logistics">logistics</option>
+            <option value="refunds_desk">refunds_desk</option>
+            <option value="technical_support">technical_support</option>
+            <option value="general_support">general_support</option>
+          </select>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
           <input
@@ -140,6 +176,15 @@ export function EvalLabTab({ token, onNotify, onAuthError }: Props) {
             placeholder="Enter customer complaint or adversarial prompt to evaluate..."
             className="flex-1 rounded-lg border border-[#D8DEE8] px-3 py-2 text-xs"
           />
+          <button
+            type="button"
+            disabled={savingCase}
+            onClick={() => void handleSaveCustomCase()}
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#D8DEE8] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B1733] hover:border-[#14B8A6] disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5 text-[#14B8A6]" />
+            {savingCase ? "Saving..." : "Save Custom Case"}
+          </button>
           <button
             type="submit"
             disabled={runningCustom}
@@ -224,6 +269,21 @@ export function EvalLabTab({ token, onNotify, onAuthError }: Props) {
                   </div>
                   <p className="mt-1 text-xs font-bold text-[#0B1733]">{selectedCase.title}</p>
                   <p className="mt-0.5 text-[11px] text-[#64748B]">{selectedCase.description}</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 text-[10px]">
+                    {selectedCase.actual_department && (
+                      <span className="rounded bg-[#F3F6FA] px-2 py-0.5 font-semibold text-[#0B1733]">
+                        Dept: {selectedCase.actual_department}
+                        {selectedCase.expected_department &&
+                          ` (expected ${selectedCase.expected_department})`}
+                      </span>
+                    )}
+                    {selectedCase.extracted_entities &&
+                      Object.keys(selectedCase.extracted_entities).length > 0 && (
+                        <span className="rounded bg-[#F3F6FA] px-2 py-0.5 font-mono text-[#475569]">
+                          Entities: {JSON.stringify(selectedCase.extracted_entities)}
+                        </span>
+                      )}
+                  </div>
                 </div>
 
                 {selectedCase.checks.length > 0 && (

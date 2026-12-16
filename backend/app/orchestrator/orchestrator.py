@@ -207,6 +207,31 @@ class ZendoraOrchestrator:
                 True,
             )
 
+        if plan == "order_recovered_auto":
+            if val_outcome == "VERIFIED":
+                ord_num = res.get("recovered_order_number") or "your order"
+                trk = res.get("recovered_tracking_number")
+                trk_note = f" with Zendora Express tracking {trk}" if trk else ""
+                return (
+                    "resolved",
+                    f"Good news! Your order {ord_num} has been recovered and confirmed.",
+                    (
+                        f"We verified your captured payment ({payment_ref}) and safely recovered "
+                        f"your order {ord_num}{trk_note}. No duplicate charge was made, and you can track "
+                        f"it anytime on your Orders page (Ticket {ticket_number})."
+                    ),
+                    True,
+                )
+            return (
+                "escalated",
+                "Your missing order recovery has been escalated for specialist verification.",
+                (
+                    f"We verified your payment ({payment_ref}) and escalated ticket {ticket_number} "
+                    "to our team to complete recovery or refund verification."
+                ),
+                True,
+            )
+
         if plan == "answer_knowledge_inquiry" and val_outcome == "VERIFIED":
             assistant_reply = str(res.get("assistant_reply") or "").strip()
             return (
@@ -305,6 +330,8 @@ class ZendoraOrchestrator:
         }
         if res_data.get("rag_trace"):
             out["rag_trace"] = res_data["rag_trace"]
+        elif ctx.rag_context:
+            out["rag_trace"] = ctx.rag_context
         return out
 
     def _apply_context_updates(
@@ -492,11 +519,19 @@ class ZendoraOrchestrator:
                     )
                     ctx.final_ticket_status = "escalated"
                     ctx.customer_safe_status = (
-                        "Your issue has been escalated to a support specialist."
+                        "Your payment is currently pending confirmation."
+                        if ctx.resolution_result.get("plan") == "escalate_pending_payment"
+                        else "Your issue has been escalated to a support specialist."
                     )
                     ctx.customer_safe_reply = (
-                        f"Your request under ticket {ticket['ticket_number']} has been "
-                        "routed to a Zendora support specialist for review. We will update you shortly."
+                        f"We checked your payment record for ticket {ticket['ticket_number']}: the payment "
+                        "status is currently pending and not yet confirmed by the payment gateway. "
+                        "Once confirmed, your order or refund can proceed cleanly; a specialist is monitoring this case."
+                        if ctx.resolution_result.get("plan") == "escalate_pending_payment"
+                        else (
+                            f"Your request under ticket {ticket['ticket_number']} has been "
+                            "routed to a Zendora support specialist for review. We will update you shortly."
+                        )
                     )
                     event_buffer.append(
                         build_ai_event_payload(
@@ -612,6 +647,18 @@ class ZendoraOrchestrator:
                 internal_fields=internal_updates,
                 append_support_message=append_msg,
             )
+            try:
+                from app.services.intelligence_service import persist_ticket_intelligence_tables
+
+                persist_ticket_intelligence_tables(
+                    db,
+                    ticket=updated_ticket,
+                    classification=ctx.classification,
+                    predictive=enriched_extra.get("predictive_intelligence") or {},
+                    fraud_signals=enriched_extra.get("fraud_signals") or {},
+                )
+            except Exception:
+                pass
             if ctx.resolution_result.get("plan") != "answer_knowledge_inquiry":
                 try:
                     cluster_single_ticket(

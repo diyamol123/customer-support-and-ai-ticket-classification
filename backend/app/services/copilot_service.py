@@ -272,11 +272,87 @@ def build_ticket_copilot_brief(
 
     safe_reply_draft = sanitize_customer_assistant_text(default_reply)
 
+    # Module 4: customer history summary, previous similar incidents, follow-up questions & explicit evidence separation
+    recent_t_list = customer_memory.get("recent_tickets") or []
+    customer_history_summary = (
+        f"Account has {customer_memory.get('prior_ticket_count', 0)} prior ticket(s)"
+        + (
+            f"; repeat issue detected ({customer_memory.get('matching_prior_count', 0)} similar)."
+            if customer_memory.get("repeat_issue_detected")
+            else "."
+        )
+        + (
+            f" Prior refunds recorded: {len(customer_memory.get('previous_resolutions') or [])}."
+            if customer_memory.get("previous_resolutions")
+            else ""
+        )
+    )
+
+    all_incidents = _safe_select(db, "incidents", order="detected_at.desc", limit=20)
+    ticket_cat = str(ticket.get("category") or "").lower()
+    similar_incidents = [
+        {
+            "id": inc["id"],
+            "incident_code": inc["incident_code"],
+            "incident_type": inc["incident_type"],
+            "severity": inc["severity"],
+            "status": inc["status"],
+            "verified_cause": inc.get("verified_cause"),
+        }
+        for inc in all_incidents
+        if (
+            (ticket.get("incident_id") and inc["id"] == ticket.get("incident_id"))
+            or (ticket_cat in ("order_creation", "payment") and "order" in str(inc.get("incident_type") or ""))
+            or (ticket_cat == "duplicate_payment" and "duplicate" in str(inc.get("incident_type") or ""))
+            or (ticket_cat == "delivery" and "delivery" in str(inc.get("incident_type") or ""))
+        )
+    ][:4]
+
+    suggested_followups: list[str] = []
+    if not target_payment_id and ticket_cat in ("payment", "order_creation", "duplicate_payment", "refund"):
+        suggested_followups.append("Could you share your Payment Ref (ZND-PAY-...) or UPI UTR number for exact verification?")
+    if confirmed_issue == "delivery_address_needs_details":
+        suggested_followups.append("Please confirm the Order Number (ZND-ORD-...) and complete delivery address with pincode.")
+    if not suggested_followups:
+        suggested_followups.append("Has this issue recurred after your most recent checkout or delivery update?")
+
+    verified_facts_list: list[str] = [
+        f"Payment: {verified_evidence['payment_ref'] or 'none'} ({verified_evidence['payment_status']})",
+        f"Order: {verified_evidence['order_number'] or 'none'} ({verified_evidence['order_status']})",
+        f"Refund: {verified_evidence['refund_ref'] or 'none'} ({verified_evidence['refund_status']})",
+    ]
+    if verified_evidence["delivery_tracking"]:
+        verified_facts_list.append(
+            f"Delivery: {verified_evidence['delivery_tracking']} ({verified_evidence['delivery_status']})"
+        )
+
+    customer_statements = [
+        f"Subject claimed: {ticket.get('subject', '')}",
+        f"Latest message: {latest_customer_msg or ticket.get('description', '')}"[:240],
+    ]
+    actions_requiring_approval: list[str] = []
+    if refund and refund.get("status") == "pending_approval":
+        actions_requiring_approval.append(
+            f"Refund {refund.get('refund_ref')} >= INR 500 requires Human Approval Queue review (or Save-Sale recovery)."
+        )
+    if fraud_signals.get("requires_human_review"):
+        actions_requiring_approval.append("Risk indicator review required before releasing funds.")
+    actions_requiring_approval.append("Sending the reviewed Copilot draft reply requires explicit human click.")
+
     return {
         "ticket_id": ticket_id,
         "ticket_number": ticket["ticket_number"],
         "case_summary": case_summary,
+        "customer_history_summary": customer_history_summary,
         "verified_evidence": verified_evidence,
+        "evidence_breakdown": {
+            "verified_database_facts": verified_facts_list,
+            "customer_statements": customer_statements,
+            "ai_recommendations": next_steps,
+            "actions_requiring_approval": actions_requiring_approval,
+        },
+        "previous_similar_incidents": similar_incidents,
+        "suggested_followup_questions": suggested_followups,
         "suggested_next_steps": next_steps,
         "suggested_customer_reply": safe_reply_draft,
         "requires_agent_review": True,

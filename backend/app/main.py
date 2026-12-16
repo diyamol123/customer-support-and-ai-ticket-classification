@@ -8,7 +8,7 @@ import httpx
 from app.core.config import get_settings
 from app.db.supabase_client import SupabaseClient, SupabaseConfigError, SupabaseQueryError
 from app.dependencies import get_db
-from app.routers import admin_workflow, auth, cart, catalog, ecommerce, helpdesk
+from app.routers import admin_workflow, auth, cart, catalog, ecommerce, helpdesk, platform_api
 
 settings = get_settings()
 
@@ -33,6 +33,7 @@ app.include_router(cart.router)
 app.include_router(ecommerce.router)
 app.include_router(helpdesk.router)
 app.include_router(admin_workflow.router)
+app.include_router(platform_api.router)
 
 
 @app.exception_handler(SupabaseConfigError)

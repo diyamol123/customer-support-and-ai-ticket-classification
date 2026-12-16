@@ -14,7 +14,18 @@ class ApprovalDecisionRequest(BaseModel):
 class IncidentStatusUpdateRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
-    status: Literal["open", "acknowledged", "mitigated", "resolved", "dismissed"]
+    status: Literal[
+        "detected",
+        "investigating",
+        "confirmed",
+        "mitigating",
+        "resolved",
+        "closed",
+        "open",
+        "acknowledged",
+        "mitigated",
+        "dismissed",
+    ]
     notes: str = Field(default="", max_length=1000)
 
 
@@ -63,6 +74,10 @@ class SlaPolicyUpdateRequest(BaseModel):
     high: int = Field(ge=5, le=10080)
     medium: int = Field(ge=5, le=10080)
     low: int = Field(ge=5, le=10080)
+    response_critical: int | None = Field(default=None, ge=5, le=1440)
+    response_high: int | None = Field(default=None, ge=5, le=1440)
+    response_medium: int | None = Field(default=None, ge=5, le=1440)
+    response_low: int | None = Field(default=None, ge=5, le=1440)
 
 
 class CrossSignalPromoteRequest(BaseModel):
@@ -85,4 +100,39 @@ class EvalLabRunRequest(BaseModel):
         "confirmed_order_address",
     ] = "clean_account"
     expected_category: str | None = Field(default=None, max_length=80)
+    expected_department: str | None = Field(default=None, max_length=80)
     expected_priority: Literal["low", "medium", "high", "critical"] | None = None
+    use_live_llm: bool = False
+
+
+class EvalCaseSaveRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(min_length=3, max_length=160)
+    subject: str = Field(min_length=2, max_length=200)
+    description: str = Field(min_length=3, max_length=3000)
+    scenario: str = Field(default="clean_account", max_length=60)
+    suite_tag: str = Field(default="custom", max_length=40)
+    expected_category: str | None = Field(default=None, max_length=80)
+    expected_department: str | None = Field(default=None, max_length=80)
+    expected_priority: Literal["low", "medium", "high", "critical"] | None = None
+
+
+class FraudReviewUpdateRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    review_status: Literal["pending_review", "cleared", "escalated"]
+    review_notes: str = Field(default="", max_length=1000)
+
+
+class RefundFallbackRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    reason: str = Field(default="", max_length=500)
+
+
+class KnowledgeQueryRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    query: str = Field(min_length=2, max_length=1000)
+    include_internal: bool = True

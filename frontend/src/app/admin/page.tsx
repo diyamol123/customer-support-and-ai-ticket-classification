@@ -5,15 +5,20 @@ import { useRouter } from "next/navigation";
 import {
   Activity,
   Banknote,
+  BookOpen,
+  Clock,
   FlaskConical,
+  History,
   Layers,
   LogOut,
   Radar,
   Radio,
+  ReceiptText,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
 } from "lucide-react";
 import {
   AdminApiError,
@@ -40,12 +45,34 @@ import type {
 } from "@/lib/types";
 import { ApprovalsQueueTab } from "@/components/admin/ApprovalsQueueTab";
 import { ClustersTab } from "@/components/admin/ClustersTab";
+import {
+  FraudMonitoringPanel,
+  SlaMonitoringPanel,
+} from "@/components/admin/CrossSignalAndSlaPanels";
 import { EvalLabTab } from "@/components/admin/EvalLabTab";
 import { IncidentsTab } from "@/components/admin/IncidentsTab";
+import { KnowledgeAssistantTab } from "@/components/admin/KnowledgeAssistantTab";
+import { PaymentReconciliationTab } from "@/components/admin/PaymentReconciliationTab";
+import {
+  CustomerHistoryTab,
+  PredictiveIntelligenceTab,
+} from "@/components/admin/PredictiveAndCustomerTabs";
 import { RefundsTab } from "@/components/admin/RefundsTab";
 import { TicketsMonitorTab } from "@/components/admin/TicketsMonitorTab";
 
-type AdminTab = "tickets" | "approvals" | "clusters" | "incidents" | "refunds" | "eval_lab";
+type AdminTab =
+  | "tickets"
+  | "predictions"
+  | "customer_history"
+  | "reconciliation"
+  | "approvals"
+  | "clusters"
+  | "incidents"
+  | "sla"
+  | "fraud"
+  | "knowledge"
+  | "refunds"
+  | "eval_lab";
 
 export default function AdminDashboardPage() {
   const router = useRouter();
@@ -55,6 +82,7 @@ export default function AdminDashboardPage() {
 
   const [activeTab, setActiveTab] = useState<AdminTab>("tickets");
   const [linkedIncidentId, setLinkedIncidentId] = useState<string | null>(null);
+  const [linkedTicketId, setLinkedTicketId] = useState<string | null>(null);
 
   const [tickets, setTickets] = useState<AdminTicket[]>([]);
   const [approvals, setApprovals] = useState<HumanApprovalRequest[]>([]);
@@ -170,6 +198,11 @@ export default function AdminDashboardPage() {
     setActiveTab("incidents");
   }
 
+  function handleOpenTicket(ticketId: string) {
+    setLinkedTicketId(ticketId);
+    setActiveTab("tickets");
+  }
+
   if (!hydrated || !token || !adminUser) {
     return (
       <div className="mx-auto max-w-7xl px-4 py-16 text-center text-sm text-[#64748B] sm:px-6">
@@ -182,7 +215,9 @@ export default function AdminDashboardPage() {
   const verifiedClusters = clusters.filter(
     (c) => c.investigation_status === "root_cause_verified"
   ).length;
-  const openIncidents = incidents.filter((i) => i.status === "open").length;
+  const openIncidents = incidents.filter(
+    (i) => !["resolved", "closed", "dismissed"].includes(i.status)
+  ).length;
 
   const tabs: {
     id: AdminTab;
@@ -192,27 +227,57 @@ export default function AdminDashboardPage() {
   }[] = [
     {
       id: "tickets",
-      label: "Tickets & AI Trace",
+      label: "Tickets & Copilot",
       icon: <Activity className="h-4 w-4" />,
       badge: tickets.length,
     },
     {
+      id: "predictions",
+      label: "Predictive Intelligence",
+      icon: <Sparkles className="h-4 w-4" />,
+    },
+    {
+      id: "customer_history",
+      label: "Customer History",
+      icon: <History className="h-4 w-4" />,
+    },
+    {
+      id: "reconciliation",
+      label: "Payment Reconciliation",
+      icon: <ReceiptText className="h-4 w-4" />,
+    },
+    {
       id: "approvals",
-      label: "Human Approval Queue",
+      label: "Human Approvals",
       icon: <ShieldAlert className="h-4 w-4" />,
       badge: pendingApprovals,
     },
     {
       id: "clusters",
-      label: "Semantic Clusters",
+      label: "Clusters",
       icon: <Layers className="h-4 w-4" />,
       badge: clusters.length,
     },
     {
       id: "incidents",
-      label: "Silent & Cluster Incidents",
+      label: "Incident Intelligence",
       icon: <Radar className="h-4 w-4" />,
       badge: openIncidents,
+    },
+    {
+      id: "sla",
+      label: "SLA Monitoring",
+      icon: <Clock className="h-4 w-4" />,
+    },
+    {
+      id: "fraud",
+      label: "Fraud & Abuse",
+      icon: <ShieldCheck className="h-4 w-4" />,
+    },
+    {
+      id: "knowledge",
+      label: "Knowledge Assistant",
+      icon: <BookOpen className="h-4 w-4" />,
     },
     {
       id: "refunds",
@@ -576,6 +641,30 @@ export default function AdminDashboardPage() {
         <TicketsMonitorTab
           token={token}
           tickets={tickets}
+          initialSelectedTicketId={linkedTicketId}
+          onRefreshAll={() => loadAll(token)}
+          onNotify={notify}
+          onAuthError={handleAuthError}
+        />
+      )}
+      {activeTab === "predictions" && (
+        <PredictiveIntelligenceTab
+          token={token}
+          onOpenTicket={handleOpenTicket}
+          onNotify={notify}
+          onAuthError={handleAuthError}
+        />
+      )}
+      {activeTab === "customer_history" && (
+        <CustomerHistoryTab
+          token={token}
+          onNotify={notify}
+          onAuthError={handleAuthError}
+        />
+      )}
+      {activeTab === "reconciliation" && (
+        <PaymentReconciliationTab
+          token={token}
           onRefreshAll={() => loadAll(token)}
           onNotify={notify}
           onAuthError={handleAuthError}
@@ -607,6 +696,28 @@ export default function AdminDashboardPage() {
           incidents={incidents}
           initialSelectedIncidentId={linkedIncidentId}
           onRefreshAll={() => loadAll(token)}
+          onNotify={notify}
+          onAuthError={handleAuthError}
+        />
+      )}
+      {activeTab === "sla" && (
+        <SlaMonitoringPanel
+          token={token}
+          onRefreshAll={() => loadAll(token)}
+          onNotify={notify}
+          onAuthError={handleAuthError}
+        />
+      )}
+      {activeTab === "fraud" && (
+        <FraudMonitoringPanel
+          token={token}
+          onNotify={notify}
+          onAuthError={handleAuthError}
+        />
+      )}
+      {activeTab === "knowledge" && (
+        <KnowledgeAssistantTab
+          token={token}
           onNotify={notify}
           onAuthError={handleAuthError}
         />

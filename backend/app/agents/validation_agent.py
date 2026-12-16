@@ -164,7 +164,7 @@ class ValidationAgent:
             else:
                 outcome = "INCONCLUSIVE"
                 findings = "Payment record could not be independently confirmed."
-        elif plan == "order_recovered_save_sale" and order_id and fresh_payment:
+        elif plan in ("order_recovered_save_sale", "order_recovered_auto") and order_id and fresh_payment:
             deliveries_for_order = db.select(
                 "deliveries", filters={"order_id": f"eq.{order_id}"}
             )

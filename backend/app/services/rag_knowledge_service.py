@@ -31,6 +31,7 @@ class KnowledgeDocument:
     category: str
     last_updated: str
     content: str
+    version: str = "v1.0"
     internal_only: bool = False
 
 
@@ -115,6 +116,21 @@ AUTHORITATIVE_HANDBOOK_DOCS: tuple[KnowledgeDocument, ...] = (
         ),
         internal_only=True,
     ),
+    KnowledgeDocument(
+        doc_id="KB-FAQ-01",
+        source_title="Zendora Customer Helpdesk FAQ & Order Recovery Guide",
+        section="Missing Orders After Payment Deduction",
+        category="payment",
+        last_updated="2026-12-15",
+        version="v1.1",
+        content=(
+            "If payment was deducted during checkout but no order confirmation appeared, share the "
+            "Payment Ref (ZND-PAY-...) or Checkout Ref (CHK-...) in Helpdesk. Verified captured payments "
+            "with an intact checkout snapshot and stock undergo safe idempotent order recovery to generate "
+            "your Order Number; duplicate or unrecoverable payments follow policy-governed simulated refunds. "
+            "Pending payments await gateway confirmation before any order or refund is issued."
+        ),
+    ),
 )
 
 
@@ -141,6 +157,7 @@ def _collect_passages(
                 "section": doc.section,
                 "category": doc.category,
                 "last_updated": doc.last_updated,
+                "version": doc.version,
                 "content": doc.content,
                 "source_type": "handbook",
             }
@@ -173,6 +190,7 @@ def _collect_passages(
                 "section": f"Live Policy ({pol.get('category', 'general')})",
                 "category": str(pol.get("category") or "general"),
                 "last_updated": created_raw,
+                "version": str(pol.get("version") or "1.0"),
                 "content": str(pol.get("content") or ""),
                 "source_type": "live_policy",
             }
@@ -196,6 +214,7 @@ def _collect_passages(
                 "section": f"Product Specs & Pricing ({prod.get('sku', '')})",
                 "category": "product_catalog",
                 "last_updated": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                "version": "live",
                 "content": (
                     f"{prod.get('name')} ({prod.get('sku')}): Price INR {prod.get('price')}, "
                     f"Stock {prod.get('stock_quantity')} units. {prod.get('description', '')}"
@@ -250,6 +269,7 @@ def retrieve_grounded_knowledge(
             "source_title": p["source_title"],
             "section": p["section"],
             "last_updated": p["last_updated"],
+            "version": p.get("version", "v1.0"),
             "relevance_score": round(score, 2),
             "source_type": p["source_type"],
             "snippet": p["content"][:240],

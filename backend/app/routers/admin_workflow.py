@@ -16,9 +16,13 @@ from app.schemas.admin import (
     CopilotReplyRequest,
     CrossSignalPromoteRequest,
     CustomerMemoryUpdateRequest,
+    EvalCaseSaveRequest,
     EvalLabRunRequest,
+    FraudReviewUpdateRequest,
     IncidentRemediateRequest,
     IncidentStatusUpdateRequest,
+    KnowledgeQueryRequest,
+    RefundFallbackRequest,
     SlaPolicyUpdateRequest,
 )
 from app.services.overview_service import get_admin_overview
@@ -308,13 +312,68 @@ def admin_update_incident_status(
         )
 
     update_payload: dict[str, object] = {"status": payload.status}
-    if payload.status in {"resolved", "dismissed"}:
+    if payload.status in {"resolved", "closed", "dismissed"}:
         update_payload["resolved_at"] = datetime.now(timezone.utc).isoformat()
     else:
         update_payload["resolved_at"] = None
 
-    updated_rows = db.update("incidents", {"id": f"eq.{incident_id}"}, update_payload)
+    if payload.status in {"detected", "investigating", "confirmed", "mitigating", "resolved", "closed"}:
+        inv_map = {"mitigating": "investigating", "closed": "resolved"}
+        update_payload["investigation_status"] = inv_map.get(payload.status, payload.status)
+
+    ev_sum = dict(incident.get("evidence_summary") or {}) if isinstance(incident.get("evidence_summary"), dict) else {}
+    hist = list(ev_sum.get("status_history") or [])
+    hist.append(
+        {
+            "status": payload.status,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "by": admin.email,
+            "note": payload.notes.strip(),
+        }
+    )
+    ev_sum["lifecycle_status"] = payload.status
+    ev_sum["status_history"] = hist
+    update_payload["evidence_summary"] = ev_sum
+
+    try:
+        updated_rows = db.update("incidents", {"id": f"eq.{incident_id}"}, update_payload)
+    except Exception:
+        # Backward compatibility when DB has not yet applied 03_milestone14_migrations.sql
+        legacy_status_map = {
+            "detected": "open",
+            "investigating": "acknowledged",
+            "confirmed": "open",
+            "mitigating": "mitigated",
+            "closed": "resolved",
+        }
+        legacy_inv_map = {
+            "mitigating": "investigating",
+            "closed": "resolved",
+        }
+        fallback_payload = {
+            **update_payload,
+            "status": legacy_status_map.get(payload.status, payload.status),
+            "investigation_status": legacy_inv_map.get(
+                str(update_payload.get("investigation_status") or "investigating"),
+                str(update_payload.get("investigation_status") or "investigating"),
+            ),
+        }
+        updated_rows = db.update("incidents", {"id": f"eq.{incident_id}"}, fallback_payload)
     updated = updated_rows[0] if updated_rows else {**incident, **update_payload}
+    try:
+        db.insert(
+            "incident_evidence",
+            {
+                "incident_id": incident_id,
+                "evidence_kind": "status_change",
+                "source_table": "incidents",
+                "source_ref": incident.get("incident_code"),
+                "summary": f"Status updated to '{payload.status}'" + (f": {payload.notes.strip()}" if payload.notes.strip() else ""),
+                "recorded_by": admin.email,
+            },
+        )
+    except Exception:
+        pass
     return {
         "incident": updated,
         "notes_recorded": payload.notes.strip(),
@@ -567,6 +626,16 @@ def admin_update_sla_config(
     """Update configurable SLA targets (in minutes) per ticket priority."""
     from app.services.intelligence_service import update_sla_policy_config
 
+    resp_targets: dict[str, int] = {}
+    for prio, val in (
+        ("critical", payload.response_critical),
+        ("high", payload.response_high),
+        ("medium", payload.response_medium),
+        ("low", payload.response_low),
+    ):
+        if val is not None:
+            resp_targets[prio] = val
+
     updated = update_sla_policy_config(
         db,
         {
@@ -575,6 +644,7 @@ def admin_update_sla_config(
             "medium": payload.medium,
             "low": payload.low,
         },
+        response_targets=resp_targets or None,
         updated_by=admin.email,
     )
     return {"sla_targets_minutes": updated, "updated_by": admin.email}
@@ -613,11 +683,25 @@ def admin_list_risk_signals(
 @router.get("/eval-lab/dataset")
 def admin_get_eval_dataset(
     admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
 ) -> dict[str, object]:
-    """Return built-in versioned evaluation dataset for Automated Regression Lab."""
-    from app.services.eval_lab_service import get_eval_dataset
+    """Return built-in versioned + saved evaluation cases for Automated Regression Lab."""
+    from app.services.eval_lab_service import list_eval_cases
 
-    return {**get_eval_dataset(), "requested_by": admin.email}
+    return {**list_eval_cases(db), "requested_by": admin.email}
+
+
+@router.post("/eval-lab/cases")
+def admin_save_eval_case(
+    payload: EvalCaseSaveRequest,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Persist a custom regression case without affecting live orders or refunds."""
+    from app.services.eval_lab_service import create_saved_eval_case
+
+    saved = create_saved_eval_case(db, payload=payload.model_dump(), created_by=admin.email)
+    return {"case": saved, "requested_by": admin.email}
 
 
 @router.post("/eval-lab/run")
@@ -639,6 +723,138 @@ def admin_run_eval_lab(
             "description": payload.description,
             "scenario": payload.scenario,
             "expected_category": payload.expected_category,
+            "expected_department": payload.expected_department,
             "expected_priority": payload.expected_priority,
         }
-    return {**run_eval_lab(db, custom_case=custom_case), "requested_by": admin.email}
+    return {
+        **run_eval_lab(
+            db,
+            custom_case=custom_case,
+            use_live_llm=bool(payload and payload.use_live_llm),
+        ),
+        "requested_by": admin.email,
+    }
+
+
+@router.get("/reconciliation")
+def admin_list_reconciliation(
+    status_filter: str | None = Query(default=None, alias="status"),
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """List real DB-backed Payment-to-Order reconciliation summary and cases."""
+    from app.services.reconciliation_service import scan_and_list_reconciliation_cases
+
+    return {
+        **scan_and_list_reconciliation_cases(db, persist_scan=False, status_filter=status_filter),
+        "requested_by": admin.email,
+    }
+
+
+@router.post("/reconciliation/scan")
+def admin_scan_reconciliation(
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Run an active reconciliation scan across payments, orders, refunds, and system_events."""
+    from app.services.reconciliation_service import scan_and_list_reconciliation_cases
+
+    return {
+        **scan_and_list_reconciliation_cases(db, persist_scan=True),
+        "requested_by": admin.email,
+    }
+
+
+@router.get("/reconciliation/{payment_id}")
+def admin_get_reconciliation_detail(
+    payment_id: str,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Return full case investigation detail for a payment reconciliation case."""
+    from app.services.reconciliation_service import get_reconciliation_case_detail
+
+    _validate_uuid(payment_id, "payment_id")
+    detail = get_reconciliation_case_detail(db, payment_id)
+    if not detail:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reconciliation case not found.")
+    return {**detail, "requested_by": admin.email}
+
+
+@router.post("/reconciliation/{payment_id}/recover")
+def admin_recover_payment_order(
+    payment_id: str,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Trigger idempotent safe order recovery for a captured orphan payment."""
+    from app.services.reconciliation_service import recover_order_for_payment
+
+    _validate_uuid(payment_id, "payment_id")
+    res = recover_order_for_payment(db, payment_id=payment_id, initiated_by=f"admin:{admin.email}")
+    return {**res, "requested_by": admin.email}
+
+
+@router.post("/reconciliation/{payment_id}/refund-fallback")
+def admin_trigger_refund_fallback(
+    payment_id: str,
+    payload: RefundFallbackRequest | None = None,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Trigger policy-governed refund fallback when order recovery cannot safely proceed."""
+    from app.services.reconciliation_service import trigger_refund_fallback_for_payment
+
+    _validate_uuid(payment_id, "payment_id")
+    res = trigger_refund_fallback_for_payment(
+        db,
+        payment_id=payment_id,
+        admin=admin,
+        reason=payload.reason if payload else "",
+    )
+    return {**res, "requested_by": admin.email}
+
+
+@router.patch("/risk-signals/{ticket_id}/review")
+def admin_review_fraud_signal(
+    ticket_id: str,
+    payload: FraudReviewUpdateRequest,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Update specialist review status for a neutral fraud/abuse risk signal."""
+    from app.services.intelligence_service import update_fraud_signal_review
+
+    _validate_uuid(ticket_id, "ticket_id")
+    res = update_fraud_signal_review(
+        db,
+        ticket_id=ticket_id,
+        admin_id=admin.id,
+        review_status=payload.review_status,
+        review_notes=payload.review_notes,
+    )
+    if not res:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ticket not found.")
+    return {**res, "reviewed_by": admin.email}
+
+
+@router.post("/knowledge/query")
+def admin_query_knowledge_assistant(
+    payload: KnowledgeQueryRequest,
+    admin: AuthenticatedActor = Depends(get_current_admin),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Query the verified RAG Knowledge Assistant with versioned citations & sufficiency."""
+    from app.services.rag_knowledge_service import retrieve_grounded_knowledge
+
+    rag_res = retrieve_grounded_knowledge(
+        db,
+        payload.query,
+        include_internal=payload.include_internal,
+        top_k=5,
+    )
+    return {
+        "query": payload.query,
+        **rag_res,
+        "requested_by": admin.email,
+    }

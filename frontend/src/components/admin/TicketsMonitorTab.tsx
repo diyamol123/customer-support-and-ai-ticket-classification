@@ -49,14 +49,18 @@ const PIPELINE_STEPS: { agent: string; label: string }[] = [
 interface Props {
   token: string;
   tickets: AdminTicket[];
+  initialSelectedTicketId?: string | null;
   onRefreshAll: () => Promise<void>;
   onNotify: (msg: string, isError?: boolean) => void;
   onAuthError: (err: unknown) => void;
 }
 
+const TICKETS_PAGE_SIZE = 12;
+
 export function TicketsMonitorTab({
   token,
   tickets,
+  initialSelectedTicketId,
   onRefreshAll,
   onNotify,
   onAuthError,
@@ -64,7 +68,8 @@ export function TicketsMonitorTab({
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [sortByFrustration, setSortByFrustration] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [selectedId, setSelectedId] = useState<string | null>(initialSelectedTicketId || null);
   const [events, setEvents] = useState<AIActivityEvent[]>([]);
   const [ticketMessages, setTicketMessages] = useState<AdminTicketMessage[]>([]);
   const [customerAttachments, setCustomerAttachments] = useState<TicketAttachment[]>([]);
@@ -98,8 +103,24 @@ export function TicketsMonitorTab({
     return list;
   }, [tickets, statusFilter, sortByFrustration, searchTerm]);
 
+  useEffect(() => {
+    if (initialSelectedTicketId) {
+      setSelectedId(initialSelectedTicketId);
+    }
+  }, [initialSelectedTicketId]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [statusFilter, sortByFrustration, searchTerm]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredTickets.length / TICKETS_PAGE_SIZE));
+  const pagedTickets = filteredTickets.slice(
+    (page - 1) * TICKETS_PAGE_SIZE,
+    page * TICKETS_PAGE_SIZE
+  );
+
   const activeTicket =
-    tickets.find((t) => t.id === selectedId) || filteredTickets[0] || null;
+    tickets.find((t) => t.id === selectedId) || pagedTickets[0] || null;
 
   useEffect(() => {
     if (!activeTicket) {
@@ -238,12 +259,12 @@ export function TicketsMonitorTab({
         </div>
 
         <div className="max-h-[620px] space-y-2 overflow-y-auto pr-1">
-          {filteredTickets.length === 0 ? (
+          {pagedTickets.length === 0 ? (
             <p className="py-8 text-center text-xs text-[#64748B]">
               No matching support tickets.
             </p>
           ) : (
-            filteredTickets.map((t) => {
+            pagedTickets.map((t) => {
               const selected = activeTicket?.id === t.id;
               return (
                 <button
@@ -332,6 +353,30 @@ export function TicketsMonitorTab({
             })
           )}
         </div>
+
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between pt-1 text-xs text-[#64748B]">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="rounded border border-[#D8DEE8] px-2.5 py-1 disabled:opacity-40"
+            >
+              Previous
+            </button>
+            <span>
+              Page {page} of {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="rounded border border-[#D8DEE8] px-2.5 py-1 disabled:opacity-40"
+            >
+              Next
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Right pane: Ticket AI Summary & Real Agent Activity Timeline */}

@@ -80,6 +80,7 @@ class OrchestratorContext:
     understanding: dict[str, Any] = field(default_factory=dict)
     classification: dict[str, Any] = field(default_factory=dict)
     policy_evidence: list[dict[str, Any]] = field(default_factory=list)
+    rag_context: dict[str, Any] = field(default_factory=dict)
     investigation_findings: dict[str, Any] = field(default_factory=dict)
     resolution_result: dict[str, Any] = field(default_factory=dict)
     validation_result: dict[str, Any] = field(default_factory=dict)

@@ -43,6 +43,8 @@ class InvestigationAgent:
 
         confirmed_issue = "insufficient_evidence"
         eligible_for_refund = False
+        recovery_eligible = False
+        recovery_block_reason: str | None = None
         target_payment: dict[str, Any] | None = None
         selected_addr_order: dict[str, Any] | None = None
         new_shipping_address: str | None = None
@@ -203,13 +205,43 @@ class InvestigationAgent:
                         f"Payment {orphan['payment_ref']} has existing refund {existing_refund['refund_ref']} with status={existing_refund['status']}."
                     )
                 else:
+                    from app.services.reconciliation_service import (
+                        _extract_checkout_snapshot,
+                        verify_recovery_eligibility,
+                    )
+
                     confirmed_issue = "payment_captured_order_missing"
                     evidence_sufficient = True
                     eligible_for_refund = True
                     recommended_refund_amount = float(orphan["amount"])
+                    rec_rows = []
+                    try:
+                        rec_rows = db.select(
+                            "payment_reconciliation_cases",
+                            filters={"payment_id": f"eq.{orphan['id']}"},
+                            limit=1,
+                        )
+                    except Exception:
+                        rec_rows = []
+                    snap = _extract_checkout_snapshot(
+                        system_events,
+                        existing_case=rec_rows[0] if rec_rows else None,
+                    )
+                    if snap:
+                        recovery_eligible, _, _, recovery_block_reason = verify_recovery_eligibility(
+                            db, orphan, snapshot=snap, events=system_events
+                        )
                     summary_notes.append(
                         f"Verified succeeded payment {orphan['payment_ref']} (INR {recommended_refund_amount:.2f}) has no linked order."
                     )
+                    if recovery_eligible:
+                        summary_notes.append(
+                            "Checkout snapshot, stock, and pricing verified — eligible for idempotent order recovery."
+                        )
+                    elif recovery_block_reason:
+                        summary_notes.append(
+                            f"Direct auto-recovery blocked ({recovery_block_reason}); routing to policy refund fallback."
+                        )
                     if matching_fail_evt:
                         summary_notes.append(
                             f"Corroborated by system event '{matching_fail_evt['event_type']}'."
@@ -268,6 +300,13 @@ class InvestigationAgent:
                     summary_notes.append(
                         f"Order {linked_order['order_number']} exists with status={linked_order['status']}."
                     )
+            elif all(p.get("status") in ("initiated", "pending") for p in payments):
+                confirmed_issue = "payment_pending_unconfirmed"
+                evidence_sufficient = False
+                target_payment = payments[0]
+                summary_notes.append(
+                    f"Payment {payments[0]['payment_ref']} is still '{payments[0].get('status')}' and not confirmed; cannot recover order or refund yet."
+                )
             elif all(p.get("status") == "failed" for p in payments):
                 confirmed_issue = "payment_failed_not_captured"
                 evidence_sufficient = False
@@ -321,6 +360,8 @@ class InvestigationAgent:
             "evidence_sufficient": evidence_sufficient,
             "conflicts_detected": conflicts_detected,
             "eligible_for_refund": eligible_for_refund,
+            "recovery_eligible": recovery_eligible,
+            "recovery_block_reason": recovery_block_reason,
             "recommended_refund_amount": recommended_refund_amount,
             "target_payment_id": target_payment["id"] if target_payment else None,
             "target_payment_ref": target_payment["payment_ref"] if target_payment else None,

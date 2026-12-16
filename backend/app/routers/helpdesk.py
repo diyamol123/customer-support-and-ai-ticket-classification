@@ -12,6 +12,7 @@ from app.db.supabase_client import SupabaseClient
 from app.dependencies import get_db
 from app.schemas.helpdesk import (
     CreateHelpdeskTicketRequest,
+    CustomerPrivacyUpdateRequest,
     SimulatedEmailRequest,
     TicketFollowupMessageRequest,
 )
@@ -61,6 +62,31 @@ def create_ticket(
     return {"ticket": ticket}
 
 
+@router.get("/privacy")
+def get_privacy_preferences(
+    customer: AuthenticatedActor = Depends(get_current_customer),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Read authenticated customer's own communication & memory retention preferences."""
+    return helpdesk_service.get_customer_privacy_preferences(db, customer.id)
+
+
+@router.patch("/privacy")
+def update_privacy_preferences(
+    payload: CustomerPrivacyUpdateRequest,
+    customer: AuthenticatedActor = Depends(get_current_customer),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Allow authenticated customer to manage communication preference & retention opt-out."""
+    return helpdesk_service.update_customer_privacy_preferences(
+        db,
+        customer_id=customer.id,
+        customer_email=customer.email,
+        communication_preference=payload.communication_preference,
+        retention_opt_out=payload.retention_opt_out,
+    )
+
+
 @router.post("/email", status_code=status.HTTP_201_CREATED)
 def submit_simulated_email(
     payload: SimulatedEmailRequest,
@@ -80,6 +106,31 @@ def submit_simulated_email(
         attachments=[a.model_dump() for a in payload.attachments],
     )
     return {"ticket": ticket}
+
+
+@router.get("/privacy")
+def get_privacy_preferences(
+    customer: AuthenticatedActor = Depends(get_current_customer),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Read authenticated customer's own communication & memory retention preferences."""
+    return helpdesk_service.get_customer_privacy_preferences(db, customer.id)
+
+
+@router.patch("/privacy")
+def update_privacy_preferences(
+    payload: CustomerPrivacyUpdateRequest,
+    customer: AuthenticatedActor = Depends(get_current_customer),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Allow authenticated customer to manage communication preference & retention opt-out."""
+    return helpdesk_service.update_customer_privacy_preferences(
+        db,
+        customer_id=customer.id,
+        customer_email=customer.email,
+        communication_preference=payload.communication_preference,
+        retention_opt_out=payload.retention_opt_out,
+    )
 
 
 @router.get("/tickets/{ticket_id}")
@@ -109,3 +160,28 @@ def add_ticket_message(
         attachments=[a.model_dump() for a in payload.attachments],
     )
     return {"ticket": ticket}
+
+
+@router.get("/privacy")
+def get_privacy_preferences(
+    customer: AuthenticatedActor = Depends(get_current_customer),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Read authenticated customer's own communication & memory retention preferences."""
+    return helpdesk_service.get_customer_privacy_preferences(db, customer.id)
+
+
+@router.patch("/privacy")
+def update_privacy_preferences(
+    payload: CustomerPrivacyUpdateRequest,
+    customer: AuthenticatedActor = Depends(get_current_customer),
+    db: SupabaseClient = Depends(get_db),
+) -> dict[str, object]:
+    """Allow authenticated customer to manage communication preference & retention opt-out."""
+    return helpdesk_service.update_customer_privacy_preferences(
+        db,
+        customer_id=customer.id,
+        customer_email=customer.email,
+        communication_preference=payload.communication_preference,
+        retention_opt_out=payload.retention_opt_out,
+    )

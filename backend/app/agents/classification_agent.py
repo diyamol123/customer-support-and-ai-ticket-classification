@@ -261,6 +261,23 @@ class ClassificationAgent:
         )
 
         department = CATEGORY_TO_DEPARTMENT.get(category, "customer_care")
+        additional_departments: list[str] = []
+        for sec_cat in secondary_issues:
+            sec_dept = CATEGORY_TO_DEPARTMENT.get(sec_cat)
+            if sec_dept and sec_dept != department and sec_dept not in additional_departments:
+                additional_departments.append(sec_dept)
+        all_departments = [department, *additional_departments]
+
+        if (
+            priority in ("high", "critical")
+            and (len(secondary_issues) >= 2 or category in ("duplicate_payment", "order_creation"))
+        ) or needs_low_confidence_review:
+            escalation_recommendation = "required"
+        elif priority == "high" or len(secondary_issues) >= 1:
+            escalation_recommendation = "recommended"
+        else:
+            escalation_recommendation = "optional"
+
         classification: dict[str, Any] = {
             "category": category,
             "primary_issue": category,
@@ -270,11 +287,14 @@ class ClassificationAgent:
             "initial_category": category,
             "department": department,
             "initial_department": department,
+            "additional_departments": additional_departments,
+            "all_departments": all_departments,
             "priority": priority,
             "urgency": urgency,
             "issue_type": issue_type,
             "confidence": confidence,
             "needs_low_confidence_review": needs_low_confidence_review,
+            "escalation_recommendation": escalation_recommendation,
             "classification_explanation": explanation,
             "sla_target_minutes": sla_target_minutes,
             "rationale": rationale,

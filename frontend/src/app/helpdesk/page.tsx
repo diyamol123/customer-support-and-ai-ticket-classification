@@ -15,18 +15,21 @@ import {
   ReceiptText,
   RotateCcw,
   Send,
+  ShieldCheck,
 } from "lucide-react";
 import { useZendora } from "@/context/ZendoraContext";
 import {
   ApiRequestError,
   SERVICE_RECOVERED_EVENT,
   createHelpdeskTicket,
+  fetchCustomerPrivacyPreferences,
   fetchHelpdeskContext,
   fetchHelpdeskTickets,
   formatDate,
   formatINR,
   sendHelpdeskFollowup,
   submitSimulatedEmail,
+  updateCustomerPrivacyPreferences,
 } from "@/lib/api";
 import { resolveSyncedTicketId } from "@/lib/fallbackEngine";
 import { compressScreenshotFile, MAX_ATTACHMENTS } from "@/lib/imageUpload";
@@ -113,6 +116,11 @@ export default function HelpdeskPage() {
   const [historyAttachments, setHistoryAttachments] = useState<TicketAttachment[]>([]);
   const [historyTxRef, setHistoryTxRef] = useState("");
   const [previewAttachment, setPreviewAttachment] = useState<TicketAttachment | null>(null);
+  const [commPref, setCommPref] = useState<
+    "standard_concise" | "detailed_updates" | "priority_callback"
+  >("standard_concise");
+  const [retentionOptOut, setRetentionOptOut] = useState(false);
+  const [savingPrivacy, setSavingPrivacy] = useState(false);
 
   useEffect(() => {
     if (user?.email && !emailAddress) {
@@ -128,12 +136,17 @@ export default function HelpdeskPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ctx, ticketList] = await Promise.all([
+      const [ctx, ticketList, privacyPrefs] = await Promise.all([
         fetchHelpdeskContext(token),
         fetchHelpdeskTickets(token),
+        fetchCustomerPrivacyPreferences(token).catch(() => null),
       ]);
       setContext(ctx);
       setTickets(ticketList);
+      if (privacyPrefs) {
+        setCommPref(privacyPrefs.communication_preference);
+        setRetentionOptOut(Boolean(privacyPrefs.retention_opt_out));
+      }
       setSelectedTicketId((prev) => {
         const mapped = prev ? resolveSyncedTicketId(prev) : null;
         if (mapped && ticketList.some((t) => t.id === mapped)) {
@@ -387,6 +400,28 @@ export default function HelpdeskPage() {
       setError(err instanceof Error ? err.message : "Could not send reply.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleSavePrivacyPrefs(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token) return;
+    setSavingPrivacy(true);
+    setError(null);
+    try {
+      const updated = await updateCustomerPrivacyPreferences(token, {
+        communication_preference: commPref,
+        retention_opt_out: retentionOptOut,
+      });
+      setCommPref(updated.communication_preference);
+      setRetentionOptOut(Boolean(updated.retention_opt_out));
+      setSuccessBanner("Support memory & privacy preferences saved.");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not save privacy preferences."
+      );
+    } finally {
+      setSavingPrivacy(false);
     }
   }
 
@@ -1169,6 +1204,24 @@ export default function HelpdeskPage() {
                 <p className="mt-1 text-xs font-medium text-[#0D9488]">
                   Status: {selectedTicket.customer_safe_status}
                 </p>
+                {selectedTicket.support_guidance && (
+                  <div className="mt-2 rounded-lg border border-teal-200 bg-teal-50/70 p-2.5 text-[11px] text-[#0B1733]">
+                    <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                      <span className="rounded bg-white px-2 py-0.5 text-[10px] text-[#0D9488]">
+                        {selectedTicket.support_guidance.attention_tier}
+                      </span>
+                      <span className="rounded bg-white px-2 py-0.5 text-[10px] text-[#0B1733]">
+                        Complexity: {selectedTicket.support_guidance.handling_complexity}
+                      </span>
+                      <span className="rounded bg-white px-2 py-0.5 text-[10px] text-[#64748B]">
+                        Window: {selectedTicket.support_guidance.handling_window}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[#334155]">
+                      {selectedTicket.support_guidance.guidance_note}
+                    </p>
+                  </div>
+                )}
                 {selectedTicket.transaction_reference && (
                   <p className="mt-1 inline-flex items-center gap-1 rounded bg-[#F3F6FA] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#0B1733]">
                     <ReceiptText className="h-3 w-3 text-[#14B8A6]" />
@@ -1284,6 +1337,54 @@ export default function HelpdeskPage() {
               </div>
             )}
           </div>
+
+          {/* Support Memory & Privacy Card */}
+          <form
+            onSubmit={(e) => void handleSavePrivacyPrefs(e)}
+            className="rounded-2xl border border-[#D8DEE8] bg-[#F3F6FA] p-5 space-y-3"
+          >
+            <h2 className="flex items-center gap-2 text-sm font-bold text-[#0B1733]">
+              <ShieldCheck className="h-4 w-4 text-[#14B8A6]" />
+              Support Memory &amp; Privacy
+            </h2>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#64748B]">
+                Preferred Response Style
+              </label>
+              <select
+                value={commPref}
+                onChange={(e) =>
+                  setCommPref(
+                    e.target.value as
+                      | "standard_concise"
+                      | "detailed_updates"
+                      | "priority_callback"
+                  )
+                }
+                className="mt-1 w-full rounded-lg border border-[#D8DEE8] bg-white px-2.5 py-1.5 text-xs text-[#0B1733]"
+              >
+                <option value="standard_concise">Standard Concise</option>
+                <option value="detailed_updates">Detailed Step-by-Step</option>
+                <option value="priority_callback">Priority Follow-Up</option>
+              </select>
+            </div>
+            <label className="flex items-start gap-2 text-xs text-[#0B1733]">
+              <input
+                type="checkbox"
+                checked={retentionOptOut}
+                onChange={(e) => setRetentionOptOut(e.target.checked)}
+                className="mt-0.5 rounded border-[#D8DEE8]"
+              />
+              <span>Opt out of prior-ticket memory recall in automated replies</span>
+            </label>
+            <button
+              type="submit"
+              disabled={savingPrivacy}
+              className="rounded-lg bg-[#0B1733] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {savingPrivacy ? "Saving..." : "Save Privacy Preferences"}
+            </button>
+          </form>
 
           {/* Refund Status Card */}
           <div className="rounded-2xl border border-[#D8DEE8] bg-[#F3F6FA] p-5">

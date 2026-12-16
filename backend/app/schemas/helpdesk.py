@@ -26,6 +26,17 @@ class TicketAttachmentRequest(BaseModel):
         return self
 
 
+class CustomerPrivacyUpdateRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    communication_preference: Literal[
+        "standard_concise",
+        "detailed_updates",
+        "priority_callback",
+    ] | None = None
+    retention_opt_out: bool | None = None
+
+
 class CreateHelpdeskTicketRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -68,3 +79,14 @@ class TicketFollowupMessageRequest(BaseModel):
                 "Please enter a message, transaction reference, or attach a screenshot."
             )
         return self
+
+
+class CustomerPrivacyUpdateRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    communication_preference: Literal[
+        "standard_concise",
+        "detailed_updates",
+        "priority_callback",
+    ] | None = None
+    retention_opt_out: bool | None = None
