@@ -221,9 +221,28 @@ class UnderstandAgent:
         elif any(p in lower for p in missing_order_phrases):
             expectation = "Order confirmation created after payment"
             actual_outcome = "Payment deducted but order not created/visible"
-        elif "delay" in lower or "late" in lower:
+        elif (
+            "delay" in lower
+            or "late" in lower
+            or any(
+                p in lower
+                for p in (
+                    "not received",
+                    "not recieved",
+                    "didnt receive",
+                    "didnt recieve",
+                    "didnt received",
+                    "didnt recieved",
+                    "didn't receive",
+                    "didn't recieve",
+                    "didn't received",
+                    "didn't recieved",
+                    "not delivered",
+                )
+            )
+        ):
             expectation = "On-time shipment delivery"
-            actual_outcome = "Delivery appears delayed"
+            actual_outcome = "Ordered item not yet received or delivery delayed"
         elif "refund" in lower:
             expectation = "Completed refund credit"
             actual_outcome = "Refund still pending or unclear"

@@ -126,7 +126,33 @@ class ClassificationAgent:
         elif "refund" in combined:
             category = "refund"
             issue_type = "refund_status_or_request"
-        elif "delay" in combined or "late" in combined or "tracking" in combined or "delivery" in combined:
+        elif (
+            "delay" in combined
+            or "late" in combined
+            or "tracking" in combined
+            or "delivery" in combined
+            or any(
+                p in combined
+                for p in (
+                    "not received",
+                    "not recieved",
+                    "didnt receive",
+                    "didnt recieve",
+                    "didnt received",
+                    "didnt recieved",
+                    "didn't receive",
+                    "didn't recieve",
+                    "didn't received",
+                    "didn't recieved",
+                    "did not receive",
+                    "did not recieve",
+                    "havent received",
+                    "haven't received",
+                    "never received",
+                    "not delivered",
+                )
+            )
+        ):
             category = "delivery"
             issue_type = "delivery_delay"
         elif "cancel" in combined:

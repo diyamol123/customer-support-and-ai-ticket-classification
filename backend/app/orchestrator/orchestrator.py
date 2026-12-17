@@ -130,13 +130,25 @@ class ZendoraOrchestrator:
             )
 
         if plan == "provide_order_verification_status" and val_outcome == "VERIFIED":
-            ord_num = ctx.investigation_findings.get("target_order_number") or "your order"
+            inv = ctx.investigation_findings or {}
+            ord_num = inv.get("target_order_number") or "your order"
+            ord_status = inv.get("target_order_status") or "confirmed"
+            dels = inv.get("deliveries_checked") or []
+            del_note = ""
+            if dels:
+                d0 = dels[0]
+                trk = d0.get("tracking_number")
+                d_stat = d0.get("status")
+                hub = d0.get("current_hub")
+                pieces = [p for p in (f"tracking {trk}" if trk else None, f"delivery: {d_stat}" if d_stat else None, f"hub: {hub}" if hub else None) if p]
+                if pieces:
+                    del_note = f" ({', '.join(pieces)})"
             return (
                 "resolved",
-                f"We verified your order ({ord_num}) in our system.",
+                f"Order {ord_num} is currently {ord_status}.",
                 (
-                    f"We checked your account records and confirmed order {ord_num} is already "
-                    "recorded normally. You can view full details anytime on your Orders page."
+                    f"We checked your account records and verified your order {ord_num} is currently "
+                    f"**{ord_status}**{del_note}. You can view live shipment tracking and delivery updates anytime on your Orders page (`/orders`)."
                 ),
                 True,
             )

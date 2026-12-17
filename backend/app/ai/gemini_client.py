@@ -17,6 +17,16 @@ _DEFAULT_GEN_FALLBACKS = ("gemini-3-flash-preview", "gemini-3.1-flash-lite")
 _DEAD_GEN_MODELS: set[str] = set()
 
 
+def _thinking_config_for_model(model_name: str) -> dict[str, Any] | None:
+    """Minimize hidden reasoning overhead so output tokens are never starved mid-reply."""
+    lowered = (model_name or "").lower()
+    if "gemini-3" in lowered:
+        return {"thinkingLevel": "minimal"}
+    if "gemini-2.5" in lowered:
+        return {"thinkingBudget": 0}
+    return None
+
+
 @lru_cache(maxsize=1)
 def _get_pooled_gemini_http_client() -> httpx.Client:
     """Reuse one Keep-Alive HTTPS connection pool across Gemini API calls."""
@@ -72,16 +82,19 @@ class GeminiClient:
         if not self.is_configured:
             return None
 
-        payload: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": system_instruction}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {
+        for model_name in self._candidate_models():
+            gen_cfg: dict[str, Any] = {
                 "temperature": temperature,
                 "responseMimeType": "application/json",
-            },
-        }
-
-        for model_name in self._candidate_models():
+            }
+            think_cfg = _thinking_config_for_model(model_name)
+            if think_cfg is not None:
+                gen_cfg["thinkingConfig"] = think_cfg
+            payload: dict[str, Any] = {
+                "systemInstruction": {"parts": [{"text": system_instruction}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": gen_cfg,
+            }
             url = f"{GEMINI_API_BASE}/models/{model_name}:generateContent"
             try:
                 resp = self._post(url, payload)
@@ -113,7 +126,7 @@ class GeminiClient:
         user_prompt: str,
         history: list[dict[str, str]] | None = None,
         temperature: float = 0.35,
-        max_output_tokens: int = 1024,
+        max_output_tokens: int = 2048,
     ) -> str | None:
         """Call Gemini generateContent for natural conversational replies; return None on failure."""
         if not self.is_configured:
@@ -128,16 +141,19 @@ class GeminiClient:
             contents.append({"role": role, "parts": [{"text": text[:2000]}]})
         contents.append({"role": "user", "parts": [{"text": user_prompt}]})
 
-        payload: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": system_instruction}]},
-            "contents": contents,
-            "generationConfig": {
+        for model_name in self._candidate_models():
+            gen_cfg: dict[str, Any] = {
                 "temperature": temperature,
                 "maxOutputTokens": max_output_tokens,
-            },
-        }
-
-        for model_name in self._candidate_models():
+            }
+            think_cfg = _thinking_config_for_model(model_name)
+            if think_cfg is not None:
+                gen_cfg["thinkingConfig"] = think_cfg
+            payload: dict[str, Any] = {
+                "systemInstruction": {"parts": [{"text": system_instruction}]},
+                "contents": contents,
+                "generationConfig": gen_cfg,
+            }
             url = f"{GEMINI_API_BASE}/models/{model_name}:generateContent"
             try:
                 resp = self._post(url, payload)
@@ -153,6 +169,9 @@ class GeminiClient:
                     return None
                 parts = candidates[0].get("content", {}).get("parts") or []
                 raw_text = "".join(p.get("text", "") for p in parts).strip()
+                finish_reason = str(candidates[0].get("finishReason") or "").upper()
+                if finish_reason == "MAX_TOKENS" and raw_text and raw_text[-1] not in ".!?)`":
+                    return None
                 if raw_text:
                     return raw_text
             except Exception:

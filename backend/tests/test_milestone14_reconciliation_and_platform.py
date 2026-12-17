@@ -1153,3 +1153,155 @@ def test_chatbot_skips_redundant_llm_calls_on_clear_signals(monkeypatch: pytest.
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()
+
+
+def test_gemini_thinking_config_and_max_tokens_truncation_guard() -> None:
+    """Verify minimal thinkingConfig for Gemini 3/2.5, 2048 text cap, and truncated MAX_TOKENS guard."""
+    import json as _json
+    import httpx as _httpx
+    from app.ai.gemini_client import GeminiClient
+    from app.core.config import Settings
+
+    captured_payloads: list[dict] = []
+
+    def _make_transport(finish_reason: str, reply_text: str):
+        def _handler(request: _httpx.Request) -> _httpx.Response:
+            body = _json.loads(request.content.decode("utf-8"))
+            captured_payloads.append(body)
+            return _httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "finishReason": finish_reason,
+                            "content": {"parts": [{"text": reply_text}]},
+                        }
+                    ]
+                },
+            )
+
+        return _httpx.MockTransport(_handler)
+
+    # 1. Gemini 3 uses thinkingLevel="minimal", maxOutputTokens=2048, and drops mid-word MAX_TOKENS cutoffs
+    s_g3 = Settings(
+        app_name="Zendora",
+        app_env="test",
+        supabase_url="https://mock.supabase.co",
+        supabase_service_role_key="mock-service",
+        supabase_anon_key="mock-anon",
+        gemini_api_key="test-key",
+        gemini_model="gemini-3-flash-preview",
+    )
+    truncated_client = GeminiClient(
+        settings=s_g3,
+        transport=_make_transport(
+            "MAX_TOKENS",
+            "Looking at your account, I see several active orders:\n\n*   **Z",
+        ),
+    )
+    res_truncated = truncated_client.generate_text(
+        system_instruction="Help", user_prompt="Where is my order?"
+    )
+    assert res_truncated is None
+    assert captured_payloads[0]["generationConfig"]["maxOutputTokens"] == 2048
+    assert captured_payloads[0]["generationConfig"]["thinkingConfig"] == {
+        "thinkingLevel": "minimal"
+    }
+
+    # 2. Gemini 2.5 uses thinkingBudget=0 and preserves complete STOP answers
+    s_g25 = Settings(
+        app_name="Zendora",
+        app_env="test",
+        supabase_url="https://mock.supabase.co",
+        supabase_service_role_key="mock-service",
+        supabase_anon_key="mock-anon",
+        gemini_api_key="test-key",
+        gemini_model="gemini-2.5-flash",
+    )
+    ok_client = GeminiClient(
+        settings=s_g25,
+        transport=_make_transport("STOP", "Your order ZND-ORD-OK01 is currently dispatched."),
+    )
+    res_ok = ok_client.generate_text(
+        system_instruction="Help", user_prompt="Where is my order?"
+    )
+    assert res_ok == "Your order ZND-ORD-OK01 is currently dispatched."
+    assert captured_payloads[-1]["generationConfig"]["thinkingConfig"] == {
+        "thinkingBudget": 0
+    }
+
+
+def test_unreceived_order_phrase_returns_complete_order_and_tracking_status(monkeypatch) -> None:
+    """Verify informal 'didnt recieved' routes deterministically to delivery + complete tracking status."""
+    from datetime import datetime, timedelta, timezone
+
+    client, store, _db = _build_client()
+    now = datetime.now(timezone.utc)
+    ord_b_id = "60000000-0000-4000-8000-000000009901"
+    store.tables["orders"].append(
+        {
+            "id": ord_b_id,
+            "order_number": "ZND-ORD-B100",
+            "customer_id": store.cust_b_id,
+            "checkout_ref": "CHK-B-100",
+            "total_amount": 450.0,
+            "status": "confirmed",
+            "shipping_address": "22 Marine Drive, Kochi 682031",
+            "created_at": now.isoformat(),
+        }
+    )
+    store.tables["deliveries"].append(
+        {
+            "id": "70000000-0000-4000-8000-000000009901",
+            "order_id": ord_b_id,
+            "customer_id": store.cust_b_id,
+            "tracking_number": "ZND-TRK-B100",
+            "carrier": "Zendora Express",
+            "status": "dispatched",
+            "current_hub": "Ernakulam Sorting Hub",
+            "estimated_delivery_at": (now + timedelta(days=2)).isoformat(),
+            "delay_reason": None,
+            "created_at": now.isoformat(),
+        }
+    )
+
+    llm_calls: list[str] = []
+    monkeypatch.setattr(
+        "app.ai.gemini_client.GeminiClient.generate_json",
+        lambda self, **kw: llm_calls.append("generate_json") or None,
+    )
+    monkeypatch.setattr(
+        "app.ai.gemini_client.GeminiClient.generate_text",
+        lambda self, **kw: llm_calls.append("generate_text") or None,
+    )
+
+    try:
+        cust_tok = client.post(
+            "/api/auth/customer/login",
+            json={"email": "diya.m14@zendora.demo", "password": "demo1234"},
+        ).json()["access_token"]
+        hdr = {"Authorization": f"Bearer {cust_tok}"}
+        res = client.post(
+            "/api/helpdesk/tickets",
+            json={
+                "channel": "chat",
+                "subject": "i have ordered my product but didnt recieved",
+                "message": "i have ordered my product but didnt recieved",
+            },
+            headers=hdr,
+        )
+        assert res.status_code == 201
+        tkt = res.json()["ticket"]
+        reply = tkt["customer_safe_reply"] or ""
+        assert "category" not in tkt
+        assert llm_calls == []
+        stored_tkt = next(row for row in store.tables["tickets"] if row["id"] == tkt["id"])
+        assert stored_tkt["category"] == "delivery"
+        assert "ZND-ORD-B100" in reply
+        assert "ZND-TRK-B100" in reply
+        assert "dispatched" in reply
+        assert "Ernakulam Sorting Hub" in reply
+        assert not reply.endswith("**Z")
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()

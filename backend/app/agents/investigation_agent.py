@@ -68,6 +68,30 @@ class InvestigationAgent:
             or understanding.get("has_customer_screenshot")
         )
         if (
+            not orders
+            and not has_submitted_proof
+            and cls_cat == "delivery"
+            and not understanding.get("has_address_change_request")
+        ):
+            recent_cust_orders = db.select(
+                "orders",
+                filters={"customer_id": f"eq.{customer_id}"},
+                order="created_at.desc",
+                limit=5,
+            )
+            for ro in recent_cust_orders:
+                if ro.get("id") and ro["id"] not in {o["id"] for o in orders}:
+                    orders.append(ro)
+                    if ro.get("order_number"):
+                        refs.append(ro["order_number"])
+            for ro in orders:
+                if not any(d.get("order_id") == ro["id"] for d in deliveries):
+                    d_row = db.select_one("deliveries", filters={"order_id": f"eq.{ro['id']}"})
+                    if d_row:
+                        deliveries.append(d_row)
+                        if d_row.get("tracking_number"):
+                            refs.append(d_row["tracking_number"])
+        if (
             cls_cat in ("product_inquiry", "general_inquiry")
             and not ticket.get("order_id")
             and not ticket.get("payment_id")
@@ -321,6 +345,13 @@ class InvestigationAgent:
             summary_notes.append(
                 f"Verified shipment {delayed_del['tracking_number']} is delayed: {delayed_del.get('delay_reason') or 'transit delay'}."
             )
+        elif orders and cls_cat == "delivery" and not has_submitted_proof:
+            linked_order = orders[0]
+            confirmed_issue = "order_verified_no_missing_order"
+            evidence_sufficient = True
+            summary_notes.append(
+                f"Order {linked_order['order_number']} exists with status={linked_order.get('status')}."
+            )
         else:
             if (
                 not has_submitted_proof
@@ -391,7 +422,7 @@ class InvestigationAgent:
             "deliveries_checked": [
                 {
                     "tracking_number": d["tracking_number"],
-                    "status": d["status"],
+                    "status": d.get("status") or d.get("delivery_status"),
                     "current_hub": d.get("current_hub"),
                     "delay_reason": d.get("delay_reason"),
                 }
