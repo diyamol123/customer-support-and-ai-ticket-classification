@@ -1305,3 +1305,82 @@ def test_unreceived_order_phrase_returns_complete_order_and_tracking_status(monk
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()
+
+
+def test_admin_reconciliation_syncs_customer_ticket_messages_and_no_empty_resolve(monkeypatch) -> None:
+    """Verify Reconciliation actions update linked tickets/messages and empty knowledge replies never mark resolved."""
+    client, store, _db = _build_client()
+    try:
+        admin_tok = client.post(
+            "/api/auth/admin/login",
+            json={"email": "admin@zendora.demo", "password": "admin1234"},
+        ).json()["access_token"]
+        cust_a_tok = client.post(
+            "/api/auth/customer/login",
+            json={"email": "aarav.m14@zendora.demo", "password": "demo1234"},
+        ).json()["access_token"]
+        admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+        cust_a_hdr = {"Authorization": f"Bearer {cust_a_tok}"}
+
+        # 1. Customer submits complaint tied to missing-snapshot payment -> escalated initially
+        tkt_res = client.post(
+            "/api/helpdesk/tickets",
+            json={
+                "channel": "chat",
+                "subject": "Money cut without snapshot",
+                "message": "My payment ZND-PAY-NOSNAP01 was charged but no order appeared.",
+                "payment_id": store.pay_missing_snapshot_id,
+                "transaction_reference": "ZND-PAY-NOSNAP01",
+            },
+            headers=cust_a_hdr,
+        )
+        assert tkt_res.status_code == 201
+        tkt_id = tkt_res.json()["ticket"]["id"]
+
+        # Admin executes refund fallback in Reconciliation -> customer ticket MUST receive updated message & resolved status
+        fb_res = client.post(
+            f"/api/payment-reconciliation/{store.pay_missing_snapshot_id}/refund-fallback",
+            json={"reason": "Confirmed missing checkout snapshot; simulated refund issued."},
+            headers=admin_hdr,
+        )
+        assert fb_res.status_code == 200
+        ref_code = fb_res.json()["refund"]["refund_ref"]
+
+        cust_view = client.get(f"/api/helpdesk/tickets/{tkt_id}", headers=cust_a_hdr)
+        assert cust_view.status_code == 200
+        cust_tkt = cust_view.json()["ticket"]
+        assert "resolved" in (cust_tkt["customer_safe_status"] or "").lower()
+        assert ref_code in (cust_tkt["customer_safe_reply"] or "")
+        assert any(
+            ref_code in (m.get("message") or "")
+            for m in cust_tkt["messages"]
+            if m.get("sender_type") != "customer"
+        )
+
+        # 2. Empty assistant_reply on knowledge inquiry MUST escalate rather than falsely closing 'resolved'
+        cust_b_tok = client.post(
+            "/api/auth/customer/login",
+            json={"email": "diya.m14@zendora.demo", "password": "demo1234"},
+        ).json()["access_token"]
+        cust_b_hdr = {"Authorization": f"Bearer {cust_b_tok}"}
+        monkeypatch.setattr(
+            "app.services.knowledge_assistant_service.answer_customer_question",
+            lambda *a, **kw: {"reply": "", "llm_used": True, "refs": [], "rag": {}},
+        )
+        empty_res = client.post(
+            "/api/helpdesk/tickets",
+            json={
+                "channel": "chat",
+                "subject": "What wireless headphones are in stock?",
+                "message": "What wireless headphones are in stock?",
+            },
+            headers=cust_b_hdr,
+        )
+        assert empty_res.status_code == 201
+        empty_tkt = empty_res.json()["ticket"]
+        stored_empty = next(row for row in store.tables["tickets"] if row["id"] == empty_tkt["id"])
+        assert stored_empty["status"] == "escalated"
+        assert "support specialist" in (empty_tkt["customer_safe_reply"] or "").lower()
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()

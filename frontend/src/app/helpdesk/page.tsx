@@ -82,6 +82,7 @@ export default function HelpdeskPage() {
   const [tickets, setTickets] = useState<HelpdeskTicket[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
@@ -174,6 +175,52 @@ export default function HelpdeskPage() {
       void loadData();
     }
   }, [isHydrated, loadData]);
+
+  const refreshSilently = useCallback(async () => {
+    if (!token || submitting) return;
+    setRefreshing(true);
+    try {
+      const [ctx, ticketList] = await Promise.all([
+        fetchHelpdeskContext(token),
+        fetchHelpdeskTickets(token),
+      ]);
+      setContext(ctx);
+      setTickets(ticketList);
+      setActiveChatTicketId((prev) => (prev ? resolveSyncedTicketId(prev) : prev));
+      setSelectedTicketId((prev) => {
+        const mapped = prev ? resolveSyncedTicketId(prev) : null;
+        if (mapped && ticketList.some((t) => t.id === mapped)) {
+          return mapped;
+        }
+        return ticketList[0]?.id || null;
+      });
+    } catch {
+      // Keep current chat state undisturbed during silent background checks.
+    } finally {
+      setRefreshing(false);
+    }
+  }, [token, submitting]);
+
+  useEffect(() => {
+    if (!isHydrated || !token) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshSilently();
+      }
+    };
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshSilently();
+      }
+    }, 10000);
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [isHydrated, token, refreshSilently]);
 
   function parseSelectedReference(val: string): {
     order_id?: string;
@@ -477,6 +524,17 @@ export default function HelpdeskPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void refreshSilently()}
+            disabled={refreshing}
+            title="Check for latest support replies and ticket status updates"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#D8DEE8] bg-white px-3 py-2 text-xs font-semibold text-[#0B1733] hover:bg-[#F3F6FA] disabled:opacity-60"
+          >
+            <RotateCcw className={`h-3.5 w-3.5 text-[#14B8A6] ${refreshing ? "animate-spin" : ""}`} />
+            <span>{refreshing ? "Checking..." : "Refresh Updates"}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setShowSidePanel((prev) => !prev)}

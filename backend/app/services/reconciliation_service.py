@@ -560,6 +560,91 @@ def _record_recovery_attempt(
     )
 
 
+def _sync_reconciled_ticket_customer_update(
+    db: SupabaseClient,
+    *,
+    payment: dict[str, Any],
+    ticket_id: str | None,
+    target_status: str,
+    customer_safe_status: str,
+    customer_safe_reply: str,
+    linked_order_id: str | None = None,
+) -> None:
+    """Keep linked customer tickets and visible chat messages synchronized after reconciliation actions."""
+    from app.orchestrator.contracts import ALLOWED_STATUS_TRANSITIONS
+    from app.orchestrator.workflow import transition_ticket_status
+
+    candidate_tickets: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    if ticket_id:
+        row = _safe_select_one(db, "tickets", filters={"id": f"eq.{ticket_id}"})
+        if row and row.get("id"):
+            seen_ids.add(row["id"])
+            candidate_tickets.append(row)
+    for row in _safe_select(
+        db,
+        "tickets",
+        filters={"payment_id": f"eq.{payment['id']}"},
+        order="created_at.desc",
+        limit=5,
+    ):
+        if row.get("id") and row["id"] not in seen_ids and row.get("customer_id") == payment.get("customer_id"):
+            seen_ids.add(row["id"])
+            candidate_tickets.append(row)
+
+    for ticket in candidate_tickets:
+        existing_msgs = _safe_select(
+            db,
+            "ticket_messages",
+            filters={"ticket_id": f"eq.{ticket['id']}", "is_customer_visible": "eq.true"},
+            order="created_at.asc",
+        )
+        already_posted = any(
+            str(m.get("message") or "").strip() == customer_safe_reply.strip()
+            for m in existing_msgs
+        )
+        curr_status = str(ticket.get("status") or "open")
+        internal_fields = (
+            {"order_id": linked_order_id}
+            if linked_order_id and not ticket.get("order_id")
+            else None
+        )
+        allowed = ALLOWED_STATUS_TRANSITIONS.get(curr_status, set())
+        if target_status != curr_status and target_status not in allowed:
+            if not already_posted:
+                _safe_update(
+                    db,
+                    "tickets",
+                    filters={"id": f"eq.{ticket['id']}"},
+                    payload={
+                        "customer_safe_status": customer_safe_status,
+                        "customer_safe_reply": customer_safe_reply,
+                        **(internal_fields or {}),
+                    },
+                )
+                _safe_insert(
+                    db,
+                    "ticket_messages",
+                    {
+                        "ticket_id": ticket["id"],
+                        "sender_type": "support",
+                        "message": customer_safe_reply,
+                        "is_customer_visible": True,
+                    },
+                )
+            continue
+
+        transition_ticket_status(
+            db,
+            ticket,
+            target_status,
+            customer_safe_status=customer_safe_status,
+            customer_safe_reply=customer_safe_reply,
+            internal_fields=internal_fields,
+            append_support_message=not already_posted,
+        )
+
+
 def recover_order_for_payment(
     db: SupabaseClient,
     *,
@@ -923,6 +1008,21 @@ def recover_order_for_payment(
             action_result="order_confirmed",
         )
 
+    if not orchestrator_run_id and val_step.validation_outcome == "VERIFIED":
+        _sync_reconciled_ticket_customer_update(
+            db,
+            payment=updated_payment,
+            ticket_id=ticket_id or (case_row or {}).get("ticket_id") or (existing_case or {}).get("ticket_id"),
+            target_status="resolved",
+            customer_safe_status=f"Good news! Your order {order_number} has been recovered and confirmed.",
+            customer_safe_reply=(
+                f"We verified your captured payment ({updated_payment['payment_ref']}) and safely "
+                f"recovered your order {order_number} with Zendora Express tracking {tracking_number}. "
+                "No duplicate charge was made, and you can track it anytime on your Orders page."
+            ),
+            linked_order_id=created_order["id"],
+        )
+
     return {
         "ok": val_step.validation_outcome == "VERIFIED",
         "created_new": True,
@@ -1027,6 +1127,19 @@ def trigger_refund_fallback_for_payment(
             reason=refund_reason,
         )
         update_refund_validation_status(db, refund["id"], "VERIFIED")
+        amt_str = f"₹{int(amount)}" if float(amount).is_integer() else f"₹{amount:.2f}"
+        cust_refund_reply = (
+            f"Good news! Your simulated refund {refund['refund_ref']} for {amt_str} "
+            f"(payment {payment['payment_ref']}) has been completed cleanly. {refund_reason}"
+        )
+        _sync_reconciled_ticket_customer_update(
+            db,
+            payment=payment,
+            ticket_id=ticket_id,
+            target_status="resolved",
+            customer_safe_status="Your issue has been resolved with a verified simulated refund.",
+            customer_safe_reply=cust_refund_reply,
+        )
         upsert_reconciliation_case_for_payment(
             db,
             payment,
@@ -1084,6 +1197,20 @@ def trigger_refund_fallback_for_payment(
         ai_recommendation=f"Reconciliation fallback queued for approval (INR {amount:.2f} >= INR {limit:.0f}).",
         evidence_snapshot={"payment_ref": payment["payment_ref"], "amount": amount},
         policy_references=["POL-REF-02"],
+    )
+    amt_str = f"₹{int(amount)}" if float(amount).is_integer() else f"₹{amount:.2f}"
+    cust_approval_reply = (
+        f"We verified your payment ({payment['payment_ref']}) for {amt_str}. "
+        f"Your refund request ({refund['refund_ref']}) has been queued for final specialist approval, "
+        "and we will update you here as soon as it is approved."
+    )
+    _sync_reconciled_ticket_customer_update(
+        db,
+        payment=payment,
+        ticket_id=ticket_id,
+        target_status="pending_approval",
+        customer_safe_status="Your refund request is awaiting final approval.",
+        customer_safe_reply=cust_approval_reply,
     )
     upsert_reconciliation_case_for_payment(
         db,

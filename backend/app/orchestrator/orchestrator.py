@@ -244,8 +244,18 @@ class ZendoraOrchestrator:
                 True,
             )
 
-        if plan == "answer_knowledge_inquiry" and val_outcome == "VERIFIED":
+        if plan == "answer_knowledge_inquiry":
             assistant_reply = str(res.get("assistant_reply") or "").strip()
+            if val_outcome != "VERIFIED" or not assistant_reply:
+                return (
+                    "escalated",
+                    "Your issue has been escalated to a support specialist.",
+                    (
+                        f"Your request under ticket {ticket_number} has been routed to a Zendora "
+                        "support specialist for review. We will update you shortly."
+                    ),
+                    True,
+                )
             return (
                 "resolved",
                 "Here is the information you requested.",
